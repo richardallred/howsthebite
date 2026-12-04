@@ -67,6 +67,7 @@ test.describe('place addresses', () => {
         await app.search('Asheville', 'Asheville, North Carolina');
         await page.goto('/#forecast');
         await app.loaded();
+        await page.mouse.move(10, 10); // the choices join the address once someone is using the page
         await expect(page).toHaveURL(new RegExp(`${ASHEVILLE}\\?fish=any#forecast$`));
     });
 
@@ -202,6 +203,7 @@ test.describe('popular places', () => {
         await app.loaded();
         await expect(heading(page)).toHaveText('Lake Norman, North Carolina');
         // The app knows it is a lake, as a search for it would.
+        await page.mouse.move(10, 10);
         await expect(page).toHaveURL(new RegExp(`${LAKE_NORMAN.replace('.', '\\.')}\\?water=lake`));
     });
 
@@ -217,8 +219,17 @@ test.describe('popular places', () => {
     test('someone who arrives at a listed place from a search engine gets its kind of water too', async ({ page, app }) => {
         await app.open(LAKE_NORMAN);
         await expect(heading(page)).toHaveText('Lake Norman, North Carolina');
-        await expect(page).toHaveURL(/\?water=lake/);
         await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `https://howsthebite.io${LAKE_NORMAN}`);
+    });
+
+    test('the address is left alone until someone uses the page, so a search engine sees no redirect', async ({ page, app }) => {
+        await app.open(LAKE_NORMAN);
+        await expect(heading(page)).toHaveText('Lake Norman, North Carolina');
+        const address = () => page.evaluate(() => window.location.pathname + window.location.search);
+        expect(await address()).toBe(LAKE_NORMAN);
+
+        await page.mouse.move(10, 10);
+        await expect(page).toHaveURL(/\?water=lake/);
     });
 
     test('before any script runs, the page already says what it is', async ({ page }) => {
@@ -236,6 +247,7 @@ test.describe('shared choices', () => {
         await page.goto('/');
         await app.loaded();
         await expect(page.getByRole('button', { name: 'All species' })).toHaveAttribute('aria-pressed', 'true');
+        await page.mouse.move(10, 10);
         await expect(page).toHaveURL(/\/fishing\/41\.88,-87\.63\/chicago-illinois\?fish=any$/);
     });
 

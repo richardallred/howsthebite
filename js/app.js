@@ -2019,14 +2019,36 @@ function setCanonical(path) {
  * Keep the address bar on what is shown, so it can be copied, bookmarked or reloaded. The
  * choices are only known once the place has loaded (whether it is tidal, which fish live
  * there), so until then the address is left as it is. The #section stays.
+ *
+ * It also waits for the visitor to do something (see watchForVisitor). A search engine
+ * renders the page without touching it, and reads an address that changes by itself as a
+ * redirect: Search Console then lists the page as "Page with redirect" and the address
+ * with the choices as a page of its own. Left alone, the page stays at the address it was
+ * asked for, which is the one in its canonical link or a variant of it.
  */
 function syncAddress() {
     const location = state.location;
-    if (!location || location.fallback || state.loading || !state.weather) return;
+    if (!visitorActive || !location || location.fallback || state.loading || !state.weather) return;
     const href = hrefFor(location, { choices: true }) + window.location.hash;
     if (href !== window.location.pathname + window.location.search + window.location.hash) {
         history.replaceState({ location }, '', href);
     }
+}
+
+let visitorActive = false;
+// Anything a person does before copying or sharing the address, including leaving the page
+// for the address bar or another tab (blur, pagehide).
+const VISITOR_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'touchstart', 'wheel', 'scroll', 'blur', 'pagehide'];
+
+/** Start keeping the address in step with the choices once someone is using the page. */
+function watchForVisitor() {
+    const options = { capture: true, passive: true };
+    const onActivity = () => {
+        for (const type of VISITOR_EVENTS) window.removeEventListener(type, onActivity, options);
+        visitorActive = true;
+        syncAddress();
+    };
+    for (const type of VISITOR_EVENTS) window.addEventListener(type, onActivity, options);
 }
 
 /** Give a newly chosen place its own history entry, so Back returns to the one before. */
@@ -2955,6 +2977,7 @@ function init() {
     $('refreshBtn').addEventListener('click', () => load());
     $('shareBtn').addEventListener('click', sharePlace);
     window.addEventListener('popstate', onHistoryNavigation);
+    watchForVisitor();
     $('waterFilter').addEventListener('click', (event) => {
         const filter = event.target.closest('button')?.dataset.filter;
         if (filter) setWaterFilter(filter);
