@@ -2238,6 +2238,7 @@ async function load() {
         if (isAbort(error)) return; // a newer load() owns the screen now
         throw error;
     }
+    if (signal.aborted) return; // and here, should it have taken over as this one's answer arrived
 
     // What was learned about the fish and the coast stands even when the weather failed.
     if (loaded.speciesCounts) {

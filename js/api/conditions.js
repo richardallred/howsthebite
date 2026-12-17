@@ -158,8 +158,17 @@ function withinHeadStart(asking) {
  *
  * The site is asked first. If it has not answered within its head start, the conditions are
  * gathered here as well, and whichever has them first is used.
+ *
+ * Rejects with an AbortError when `options.signal` is aborted, however late: an answer that
+ * arrives for a load already cancelled is not handed on.
  */
 export async function fetchConditions(location, options = {}) {
+    const conditions = await fromSiteOrHere(location, options);
+    if (options.signal?.aborted) throw superseded();
+    return conditions;
+}
+
+async function fromSiteOrHere(location, options) {
     const { signal, sources = LIVE } = options;
     const asking = sources.fetchSharedConditions(location, { signal });
     const early = await withinHeadStart(asking);

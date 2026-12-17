@@ -380,6 +380,20 @@ test('a load that is cancelled while the site is being asked rejects as cancelle
     await assert.rejects(fetchConditions(CHICAGO, { sources: live }), { name: 'AbortError' });
 });
 
+test('a load cancelled just as its answer arrives rejects as cancelled: the answer is nobody\'s now', async () => {
+    const shared = await sharedAnswer();
+    const controller = new AbortController();
+    // The site has answered, and before the answer is handed on, the angler moves to another place.
+    const { live } = withEndpoint(shared, {
+        fetchSharedConditions: async () => {
+            queueMicrotask(() => controller.abort(new DOMException('Superseded', 'AbortError')));
+            return shared;
+        },
+    });
+
+    await assert.rejects(fetchConditions(CHICAGO, { sources: live, signal: controller.signal }), { name: 'AbortError' });
+});
+
 // The site gets a head start of a second and a half. A place nobody has asked about lately
 // has to be gathered there first, which can take longer than gathering it here.
 
