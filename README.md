@@ -498,6 +498,13 @@ Amazon turns out to be a poor fit.
     slug. Anything close (more decimals, capitals, a trailing slash) is redirected permanently to
     that form. The canonical address leaves out the query string (`water`, `mode`, `fish`, and
     `name` when the slug cannot spell the name exactly, as with "St. Louis").
+  - **A search engine is shown only the canonical address.** It files every other address it
+    meets under "Alternate page with proper canonical tag" in Search Console (harmless: the
+    canonical link is doing its work, and "Validate fix" there cannot pass while the address
+    still opens), and reads an address that changes by itself as a redirect. So the two places
+    the page adds choices to an address wait until someone is using the page (`watchForVisitor`
+    in `js/app.js`): the address bar, and the "Nearby water" links, which are the places'
+    canonical addresses until then. A new link to a place should start the same way.
   - Addresses that cannot name a place get the 404 page, and places outside the Weather
     Service's coverage are served with `X-Robots-Tag: noindex`.
   - `tests/place-url.test.js` fails if `index.html` loses one of the elements the function
