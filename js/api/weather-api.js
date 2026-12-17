@@ -155,7 +155,8 @@ async function fetchObservations(station, start, { signal, transport }) {
  *
  * Temperature and wind are local, so they come from the nearest station that
  * reports both. Many rural stations have no barometer; pressure changes slowly
- * over distance, so it is then borrowed from the nearest airport station.
+ * over distance, so it is then borrowed: from a nearer station already read, if
+ * one reported it, and otherwise from the nearest airport station.
  */
 async function observe(stations, { signal, transport }) {
     const now = Date.now();
@@ -175,16 +176,19 @@ async function observe(stations, { signal, transport }) {
     };
 
     let primary = null;
+    const passedOver = []; // nearer stations, read and found short of temperature or wind
     for (const station of stations.slice(0, NEAREST_TO_TRY)) {
         const observations = await attempt(station);
         if (currentTemp(observations, now) && currentWind(observations, now)) {
             primary = { station, observations };
             break;
         }
+        passedOver.push({ station, observations });
     }
     if (!primary) throw lastError ?? new Error('No nearby weather station is reporting');
 
-    let barometer = currentPressure(primary.observations, now) ? primary : null;
+    // A station passed over above can still have a barometer, and its reports are already here.
+    let barometer = [primary, ...passedOver].find(({ observations }) => currentPressure(observations, now)) ?? null;
     if (!barometer) {
         const airports = stations.filter((station) => AIRPORT_ID.test(station.id) && !tried.has(station.id));
         for (const station of airports.slice(0, BAROMETERS_TO_TRY)) {

@@ -40,7 +40,8 @@ export const DEFAULT_WEATHER = {
     outsideCoverage: false,
     front: null, // a front in the hour-by-hour forecast: { inHours, changeF } (−15 is a cold front, 15°F colder behind it)
     rain: null, // a spell of likely rain in it: { fromHours, hours }
-    // Nearest first. A station can lack a barometer and a sky sensor, as rural ones do.
+    // Nearest first. A station can lack a barometer and a sky sensor, as rural ones do, or
+    // report no wind (wind: false), as one with a failed anemometer does.
     stations: [{ id: 'KTST', name: 'Testville, Test Regional Airport', pressure: true, sky: true }],
 };
 
@@ -88,8 +89,8 @@ export function observationsResponse(url, overrides) {
                 temperature: quantity(Number(fToC(tempF).toFixed(2)), 'wmoUnit:degC'),
                 barometricPressure: quantity(station.pressure ? Number((pressure * PA_PER_INHG).toFixed(1)) : null, 'wmoUnit:Pa'),
                 seaLevelPressure: quantity(null, 'wmoUnit:Pa'),
-                windSpeed: quantity(Number((w.windMph / 0.621371).toFixed(3)), 'wmoUnit:km_h-1'),
-                windGust: quantity(w.gustMph ? Number((w.gustMph / 0.621371).toFixed(3)) : null, 'wmoUnit:km_h-1'),
+                windSpeed: quantity(station.wind === false ? null : Number((w.windMph / 0.621371).toFixed(3)), 'wmoUnit:km_h-1'),
+                windGust: quantity(w.gustMph && station.wind !== false ? Number((w.gustMph / 0.621371).toFixed(3)) : null, 'wmoUnit:km_h-1'),
                 windDirection: quantity(w.windDirection, 'wmoUnit:degree_(angle)'),
                 windChill: quantity(null, 'wmoUnit:degC'),
                 heatIndex: quantity(null, 'wmoUnit:degC'),
