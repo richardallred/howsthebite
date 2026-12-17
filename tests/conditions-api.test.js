@@ -10,6 +10,8 @@ const CHICAGO = { lat: 41.878, lon: -87.63, name: 'Chicago, Illinois' };
 const LAKE = { lat: 35.592, lon: -80.933, name: 'Lake Norman, North Carolina', kind: 'lake' };
 const ANSWER = { weather: { fetchedAt: 1, timezone: 'America/Chicago', current: { tempF: 72 } }, stations: [] };
 
+const MINUTE = 60_000;
+
 const realFetch = globalThis.fetch;
 let requests;
 let respond;
@@ -53,12 +55,27 @@ test('the place is sent no finer than the site keeps it, about 100 m', async () 
     ]);
 });
 
-test('a host with no such address is asked once, then left alone for the visit', async () => {
+test('a host with no such address is left alone for a few minutes, then asked again', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 5, 15, 15) });
     respond = () => json(404, { error: 'Not found' });
 
     assert.equal(await fetchSharedConditions(CHICAGO), null);
     assert.equal(await fetchSharedConditions(CHICAGO), null);
-    assert.equal(requests.length, 1);
+    t.mock.timers.tick(4 * MINUTE);
+    assert.equal(await fetchSharedConditions(CHICAGO), null);
+    assert.equal(requests.length, 1, 'asked once, and not again for a while');
+
+    // Still nothing there: left alone for as long again.
+    t.mock.timers.tick(2 * MINUTE);
+    assert.equal(await fetchSharedConditions(CHICAGO), null);
+    assert.equal(await fetchSharedConditions(CHICAGO), null);
+    assert.equal(requests.length, 2);
+
+    // A deploy that was under way, or a moment's wrong answer from the host: it is there now.
+    t.mock.timers.tick(6 * MINUTE);
+    respond = () => Response.json(ANSWER);
+    assert.deepEqual(await fetchSharedConditions(CHICAGO), ANSWER);
+    assert.equal(requests.length, 3);
 });
 
 test('a host that answers every address with a page has no such address either', async () => {

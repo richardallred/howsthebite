@@ -281,9 +281,10 @@ visitor's own choices.
   histories of their own station. A beach's wave-forecast cell, found once per browser, stays
   remembered there.
 - **The page does not depend on it.** A 404 on the first request (plain static hosting,
-  `npm start`, the switch off) means there is no endpoint here, and it is not asked again that
-  visit. Any other failure, or a wait past 12 seconds, sets it aside for that load only. Either
-  way the browser gathers the conditions itself, as it did before the endpoint existed. When
+  `npm start`, the switch off) means there is no endpoint here, and it is left alone for five
+  minutes before being asked once more, in case that was a deploy in progress. Any other
+  failure, or a wait past 12 seconds, sets it aside for that load only. Either way the browser
+  gathers the conditions itself, as it did before the endpoint existed. When
   the Weather Service is the one failing, the endpoint answers 502, keeps nothing, and the page
   reports the failure in its usual words.
 - **The switch is `CONDITIONS_ENDPOINT` in `wrangler.toml`**: `"on"` serves it, anything else
