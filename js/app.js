@@ -7,7 +7,7 @@
 // kept in the address bar and in the browser's history.
 
 import { waveHeightAt } from './api/coast-api.js';
-import { loadConditions, loadHistories, loadNearbyWater, loadWaveForecast, waterTrendSource } from './api/conditions.js';
+import { fetchConditions, loadHistories, loadNearbyWater, loadWaveForecast, waterTrendSource } from './api/conditions.js';
 import { speciesRegionKey } from './api/species-api.js';
 import { HttpError, isAbort } from './api/http.js';
 import { OutsideCoverageError, reverseGeocode, searchPlaces } from './api/weather-api.js';
@@ -2206,7 +2206,8 @@ async function showNearbyWater(location) {
 }
 
 /**
- * Load the place's conditions (api/conditions.js) and draw them. Everything arrives
+ * Load the place's conditions (api/conditions.js) and draw them: from the site's one
+ * answer for the place where it has one, gathered here otherwise. Everything arrives
  * together, the 48-hour histories included, so the score does not jump when the trends
  * turn up a moment later.
  */
@@ -2226,7 +2227,7 @@ async function load() {
 
     let loaded;
     try {
-        loaded = await loadConditions(location, {
+        loaded = await fetchConditions(location, {
             signal,
             waterFilter: state.waterFilter,
             preferredStationId: storage.getPreferredStation(location),
