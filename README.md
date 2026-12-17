@@ -125,7 +125,7 @@ Without that file the preview still works; the proxy just calls USGS anonymously
 ## Tests
 
 ```bash
-npm test            # unit tests: scoring, tides and salt water, lures, regional species, sun and moon, alerts, the proxies
+npm test            # unit tests: scoring, tides and salt water, lures, regional species, sun and moon, alerts, loading a place's conditions, the proxies
 npm run test:e2e    # browser tests (Playwright): the whole app, desktop and phone layouts
 npm run test:all    # both
 ```
@@ -970,11 +970,13 @@ js/
     coast-api.js        NOAA tides and water temperature, NWS beach and wave forecasts, sea temperature
     depth-api.js        Depth contours for the lake map, through the proxy or straight from the sources
     usgs-api.js         USGS stations: water temperature, level, flow, their history and flow normals
+    conditions.js       A place's conditions, loaded together from the modules above: no page, state or storage access (unit tested)
   core/                 Pure logic with no DOM access (unit tested)
     scoring.js          The fishing score (fresh, inshore, surf), and scored series and best windows ahead
     lures.js            Lure and bait suggestions for the season and the conditions
     tides.js            Tide height and movement between predicted highs and lows
     species.js          Which groups of fish live in a region, and what to call them
+    stations.js         Which nearby USGS station the water temperature, and which gauge the level and flow, are read from
     alerts.js           Which NWS alerts matter on the water
     trend.js            Time-based trend analysis, and weather fronts from the barometer
     fronts.js           Fronts and rain on the way, from the hour-by-hour forecast

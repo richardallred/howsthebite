@@ -1,0 +1,386 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+
+import {
+    loadCoast, loadConditions, loadHistories, loadNearbyWater, loadWaveForecast, waterTrendSource,
+} from '../js/api/conditions.js';
+
+// ---------------------------------------------------------------------------
+// Stand-ins for the services. Each answers in the shape the real fetcher returns
+// (js/api/*.js); `asked` lists what was asked of them, in order.
+// ---------------------------------------------------------------------------
+
+const CHICAGO = { lat: 41.88, lon: -87.63, name: 'Chicago, Illinois' };
+const GALVESTON = { lat: 29.3, lon: -94.8, name: 'Galveston, Texas' };
+
+const WEATHER = { fetchedAt: Date.UTC(2026, 5, 15, 15), timezone: 'America/Chicago', current: { tempF: 72, windMph: 8 } };
+const ALERTS = [{ event: 'Small Craft Advisory', severity: 'Minor' }];
+const PERCENTILES = { 5: 200, 10: 300, 25: 500, 50: 900, 75: 1500, 90: 2400, 95: 3100 };
+
+// Two miles up the river: a thermometer, a gauge and a flow reading.
+const NEAR = {
+    id: 'USGS-near', name: 'Near River at Town', lat: 41.91, lon: -87.63, distanceMi: 2.1, kind: 'river', kindLabel: 'River',
+    tempF: 61, readingTime: 1, timeSeriesId: 'temp-near',
+    level: { type: 'gage', valueFt: 3.2, time: 1, timeSeriesId: 'level-near', parameterCode: '00065', datum: null },
+    flow: { cfs: 900, time: 1 },
+};
+// Ten miles off: a lake with a thermometer and no gauge.
+const FAR = {
+    id: 'USGS-far', name: 'Far Lake', lat: 42.03, lon: -87.63, distanceMi: 10.4, kind: 'lake', kindLabel: 'Lake',
+    tempF: 64, readingTime: 1, timeSeriesId: 'temp-far',
+};
+
+const PIER = { id: '8771450', name: 'GALVESTON PIER 21', lat: 29.31, lon: -94.79, distanceMi: 0.9 };
+const JETTY = { id: '8771341', name: 'GALVESTON BAY ENTRANCE, NORTH JETTY', lat: 29.36, lon: -94.72, distanceMi: 6.3 };
+const TIDES = [{ t: 1, heightFt: 0.2, type: 'L' }, { t: 2, heightFt: 1.4, type: 'H' }];
+const BEACH = { beach: 'Galveston Island', rip: 'low', surfFt: 2, waterTempF: 81 };
+const GRID_URL = 'https://api.weather.gov/gridpoints/HGX/70,60';
+
+const fails = (message = 'service is down') => async () => { throw new Error(message); };
+const aborts = async () => { throw new DOMException('Superseded', 'AbortError'); };
+
+function sources(overrides = {}) {
+    const asked = [];
+    const answers = {
+        fetchWeather: async () => WEATHER,
+        fetchAlerts: async () => ALERTS,
+        findStations: async () => [NEAR, FAR],
+        fetchSpeciesCounts: async () => ({ 2382397: 40 }),
+        fetchWaterHistory: async (station) => [{ t: 1, v: station.tempF }],
+        fetchLevelHistory: async (station) => [{ t: 1, v: station.level.valueFt }],
+        fetchFlowNormals: async () => PERCENTILES,
+        fetchDailyWaterTemps: async () => [{ day: '2026-06-14', v: 60 }],
+        fetchTempNormals: async () => ({ p25: 58, p50: 61, p75: 64 }),
+        nearestCoastStations: async () => ({ tide: [], temp: [] }), // inland
+        fetchTides: async () => TIDES,
+        fetchCoastWaterTemp: async () => ({ tempF: 79.5, time: Date.now() - 5 * 60 * 1000 }),
+        fetchCoastWaterTempHistory: async () => [],
+        fetchBeachForecast: async () => BEACH,
+        // As the real one: the month's daily values come only when `days` is asked for.
+        fetchSeaSurfaceTemp: async (lat, lon, { days } = {}) => ({ tempF: 78, time: 1, ...(days ? { daily: [{ day: '2026-06-14', v: 77 }] } : {}) }),
+        fetchWaveForecast: async () => ({ gridUrl: GRID_URL, periods: [{ start: 1, end: 2, heightFt: 3 }] }),
+        loadLakeList: async () => [],
+        loadStationList: async () => [],
+        ...overrides,
+    };
+    // What a call was about: the coordinates, ids and dates it was given, not its options.
+    const about = (arg) => (typeof arg === 'object' ? arg?.id : arg);
+    const live = Object.fromEntries(Object.entries(answers).map(([name, answer]) => [name, (...args) => {
+        asked.push(`${name}(${args.map(about).filter((part) => part !== undefined).join(',')})`);
+        return answer(...args);
+    }]));
+    return { live, asked };
+}
+
+const COAST = { tide: [PIER], temp: [PIER] };
+const coastal = (overrides = {}) => sources({ nearestCoastStations: async () => COAST, ...overrides });
+const askedFor = (asked, name) => asked.filter((call) => call.startsWith(`${name}(`));
+
+/** 03:00 UTC on 16 June 2026: still the evening of the 15th in Chicago. */
+const pinClock = (t) => t.mock.timers.enable({ apis: ['Date'], now: Date.UTC(2026, 5, 16, 3) });
+
+// ---------------------------------------------------------------------------
+// loadConditions
+// ---------------------------------------------------------------------------
+
+test('everything a place needs comes back together, with histories for the station picked', async () => {
+    const { live, asked } = sources();
+    const loaded = await loadConditions(CHICAGO, { sources: live });
+
+    assert.equal(loaded.weather, WEATHER);
+    assert.equal(loaded.error, null);
+    assert.equal(loaded.alerts, ALERTS);
+    assert.deepEqual(loaded.stations, [NEAR, FAR]);
+    assert.equal(loaded.stationsError, null);
+    assert.equal(loaded.selectedStationId, 'USGS-near');
+    assert.deepEqual(loaded.waterHistory, [{ t: 1, v: 61 }]);
+    assert.deepEqual(loaded.levelHistory, [{ t: 1, v: 3.2 }]);
+    assert.equal(loaded.flowNormals.stationId, 'USGS-near');
+    assert.equal(loaded.flowNormals.percentiles, PERCENTILES);
+    assert.deepEqual(loaded.coast, { tidal: false });
+    assert.deepEqual(askedFor(asked, 'fetchWeather'), ['fetchWeather(41.88,-87.63)']);
+    assert.deepEqual(askedFor(asked, 'findStations'), ['findStations(41.88,-87.63)']);
+});
+
+test('without the weather there are no conditions: the reason comes back, with what was learned of the coast and the fish', async () => {
+    const down = new Error('NWS is down');
+    const { live, asked } = sources({ fetchWeather: async () => { throw down; } });
+    const loaded = await loadConditions(CHICAGO, { sources: live });
+
+    assert.equal(loaded.weather, null);
+    assert.equal(loaded.error, down);
+    assert.deepEqual(loaded.coast, { tidal: false });
+    assert.deepEqual(loaded.speciesCounts, { key: '42.0,-87.5', counts: { 2382397: 40 } });
+    assert.deepEqual(asked.filter((call) => /History|Normals/.test(call)), [], 'no histories are fetched for a page that cannot be drawn');
+});
+
+test('a USGS outage leaves the weather standing: no stations, and the error to explain it', async () => {
+    const down = new Error('USGS is down');
+    const { live, asked } = sources({ findStations: async () => { throw down; } });
+    const loaded = await loadConditions(CHICAGO, { sources: live });
+
+    assert.equal(loaded.weather, WEATHER);
+    assert.deepEqual(loaded.stations, []);
+    assert.equal(loaded.stationsError, down);
+    assert.equal(loaded.selectedStationId, null);
+    assert.deepEqual([loaded.waterHistory, loaded.levelHistory, loaded.flowNormals], [[], [], null]);
+    assert.deepEqual(asked.filter((call) => /History|Normals/.test(call)), []);
+});
+
+test('alerts, the fish records and the coast are extras: one failing takes nothing else with it', async () => {
+    const { live } = sources({ fetchAlerts: fails(), fetchSpeciesCounts: fails(), nearestCoastStations: fails() });
+    const loaded = await loadConditions(CHICAGO, { sources: live });
+
+    assert.equal(loaded.weather, WEATHER);
+    assert.deepEqual(loaded.alerts, []);
+    assert.equal(loaded.speciesCounts, undefined);
+    assert.equal(loaded.coast, undefined, 'unknown, which is not the same as "not tidal"');
+    assert.equal(loaded.selectedStationId, 'USGS-near');
+});
+
+test('the station saved for the place is the one picked, and its histories the ones fetched', async () => {
+    const { live, asked } = sources();
+    const loaded = await loadConditions(CHICAGO, { sources: live, preferredStationId: 'USGS-far' });
+
+    assert.equal(loaded.selectedStationId, 'USGS-far');
+    assert.deepEqual(loaded.waterHistory, [{ t: 1, v: 64 }]);
+    // The lake's sensor has no gauge, so the level comes from the gauge nearest it.
+    assert.deepEqual(askedFor(asked, 'fetchLevelHistory'), ['fetchLevelHistory(USGS-near)']);
+});
+
+test('the lake or river filter decides which station is picked', async () => {
+    const { live } = sources();
+    const loaded = await loadConditions(CHICAGO, { sources: live, waterFilter: 'lake' });
+    assert.equal(loaded.selectedStationId, 'USGS-far');
+    assert.deepEqual(loaded.levelHistory, [], 'the only gauge is on a river');
+});
+
+test('fish records are asked for by region, and not at all when already known', async () => {
+    const first = sources();
+    const loaded = await loadConditions(CHICAGO, { sources: first.live });
+    assert.deepEqual(loaded.speciesCounts, { key: '42.0,-87.5', counts: { 2382397: 40 } });
+
+    const again = sources();
+    const second = await loadConditions(CHICAGO, { sources: again.live, known: { species: true } });
+    assert.equal(second.speciesCounts, undefined);
+    assert.deepEqual(askedFor(again.asked, 'fetchSpeciesCounts'), []);
+});
+
+test('normal flow is asked for the date on the gauge\'s own calendar, and kept for the rest of that day', async (t) => {
+    pinClock(t);
+    const first = sources();
+    const loaded = await loadConditions(CHICAGO, { sources: first.live });
+    assert.deepEqual(loaded.flowNormals, { stationId: 'USGS-near', monthDay: '06-15', percentiles: PERCENTILES });
+    assert.deepEqual(askedFor(first.asked, 'fetchFlowNormals'), ['fetchFlowNormals(USGS-near,06-15)']);
+
+    const again = sources();
+    const second = await loadConditions(CHICAGO, { sources: again.live, known: { flowNormals: loaded.flowNormals } });
+    assert.equal(second.flowNormals, loaded.flowNormals);
+    assert.deepEqual(askedFor(again.asked, 'fetchFlowNormals'), []);
+
+    // Yesterday's answer is for another date: ask again.
+    const stale = sources();
+    await loadConditions(CHICAGO, { sources: stale.live, known: { flowNormals: { ...loaded.flowNormals, monthDay: '06-14' } } });
+    assert.deepEqual(askedFor(stale.asked, 'fetchFlowNormals'), ['fetchFlowNormals(USGS-near,06-15)']);
+});
+
+test('normal flow is left out for a lake, and when the gauge has no record to give', async () => {
+    const lake = sources();
+    const onLake = await loadConditions({ ...CHICAGO, kind: 'lake' }, { sources: lake.live });
+    assert.equal(onLake.flowNormals, null);
+    assert.deepEqual(askedFor(lake.asked, 'fetchFlowNormals'), []);
+
+    const { live } = sources({ fetchFlowNormals: fails() });
+    assert.equal((await loadConditions(CHICAGO, { sources: live })).flowNormals, null);
+});
+
+test('a load that has been superseded stops there: it rejects as aborted and fetches no histories', async () => {
+    const controller = new AbortController();
+    const { live, asked } = sources({
+        fetchWeather: async () => {
+            controller.abort();
+            return WEATHER;
+        },
+    });
+    await assert.rejects(loadConditions(CHICAGO, { signal: controller.signal, sources: live }), { name: 'AbortError' });
+    assert.deepEqual(asked.filter((call) => /History|Normals/.test(call)), []);
+});
+
+// ---------------------------------------------------------------------------
+// loadHistories
+// ---------------------------------------------------------------------------
+
+const HISTORY_OF = { location: CHICAGO, stations: [NEAR, FAR], selectedStationId: 'USGS-near', timezone: 'America/Chicago' };
+
+test('changing station needs only the histories: that station\'s temperatures, its gauge\'s level and normal flow', async (t) => {
+    pinClock(t);
+    const { live, asked } = sources();
+    const histories = await loadHistories({ ...HISTORY_OF, selectedStationId: 'USGS-far' }, { sources: live });
+
+    assert.deepEqual(histories.waterHistory, [{ t: 1, v: 64 }]);
+    assert.deepEqual(histories.levelHistory, [{ t: 1, v: 3.2 }]);
+    assert.deepEqual(histories.flowNormals, { stationId: 'USGS-near', monthDay: '06-15', percentiles: PERCENTILES });
+    assert.deepEqual(asked.sort(), ['fetchFlowNormals(USGS-near,06-15)', 'fetchLevelHistory(USGS-near)', 'fetchWaterHistory(USGS-far)']);
+});
+
+test('a history that fails to load is left empty, and the others still arrive', async () => {
+    const { live } = sources({ fetchWaterHistory: fails('timed out') });
+    const histories = await loadHistories(HISTORY_OF, { sources: live });
+    assert.deepEqual(histories.waterHistory, []);
+    assert.deepEqual(histories.levelHistory, [{ t: 1, v: 3.2 }]);
+});
+
+test('a cancelled history is not mistaken for an empty one', async () => {
+    for (const cancelled of ['fetchWaterHistory', 'fetchLevelHistory', 'fetchFlowNormals']) {
+        const { live } = sources({ [cancelled]: aborts });
+        await assert.rejects(loadHistories(HISTORY_OF, { sources: live }), { name: 'AbortError' }, cancelled);
+    }
+});
+
+// ---------------------------------------------------------------------------
+// loadCoast
+// ---------------------------------------------------------------------------
+
+test('away from tidal water the coast is settled at once, and nothing more is asked', async () => {
+    const { live, asked } = sources();
+    assert.deepEqual(await loadCoast(CHICAGO, { sources: live }), { coast: { tidal: false } });
+    assert.deepEqual(asked, ['nearestCoastStations(41.88,-87.63)']);
+});
+
+test('at the coast: the tides, the beach and the water temperature from the tide station\'s thermometer', async () => {
+    const { live, asked } = coastal();
+    const { coast } = await loadCoast(GALVESTON, { sources: live });
+
+    assert.equal(coast.tidal, true);
+    assert.equal(coast.surf, true);
+    assert.equal(coast.tideStation, PIER);
+    assert.equal(coast.tides, TIDES);
+    assert.equal(coast.beach, BEACH);
+    assert.equal(coast.waves, null, 'the wave forecast comes later, and only for surf fishing');
+    assert.deepEqual([coast.waterTemp.kind, coast.waterTemp.tempF, coast.waterTemp.stationId], ['station', 79.5, '8771450']);
+    assert.match(coast.waterTemp.source, /Galveston Pier 21, 0\.9 mi away/);
+    assert.deepEqual(askedFor(asked, 'fetchSeaSurfaceTemp'), [], 'the satellite is a last resort');
+});
+
+test('with no thermometer at the tide stations, the beach forecast gives the water temperature, and failing that the satellite', async () => {
+    const beach = coastal({ fetchCoastWaterTemp: async () => null });
+    const fromBeach = (await loadCoast(GALVESTON, { sources: beach.live })).coast.waterTemp;
+    assert.deepEqual([fromBeach.kind, fromBeach.tempF], ['beach', 81]);
+    assert.deepEqual(askedFor(beach.asked, 'fetchSeaSurfaceTemp'), []);
+
+    const satellite = coastal({ fetchCoastWaterTemp: async () => null, fetchBeachForecast: async () => ({ ...BEACH, waterTempF: null }) });
+    const fromSpace = (await loadCoast(GALVESTON, { sources: satellite.live })).coast.waterTemp;
+    assert.deepEqual([fromSpace.kind, fromSpace.tempF], ['satellite', 78]);
+
+    const nothing = coastal({ fetchCoastWaterTemp: async () => null, fetchBeachForecast: async () => null, fetchSeaSurfaceTemp: async () => null });
+    assert.equal((await loadCoast(GALVESTON, { sources: nothing.live })).coast.waterTemp, null);
+});
+
+test('tides come from the first station that has predictions', async () => {
+    const two = { nearestCoastStations: async () => ({ tide: [PIER, JETTY], temp: [] }) };
+    const second = sources({ ...two, fetchTides: async (id) => (id === JETTY.id ? TIDES : []) });
+    const { coast } = await loadCoast(GALVESTON, { sources: second.live });
+    assert.deepEqual([coast.tideStation, coast.tides], [JETTY, TIDES]);
+
+    const none = sources({ ...two, fetchTides: fails() });
+    const without = (await loadCoast(GALVESTON, { sources: none.live })).coast;
+    assert.deepEqual([without.tidal, without.tideStation, without.tides], [true, PIER, []]);
+});
+
+test('whether a place is an ocean beach is worth remembering, along with the wave forecast cell found before', async () => {
+    const known = { surf: false, gridUrl: GRID_URL };
+    const beach = await loadCoast(GALVESTON, { sources: coastal().live, hint: known });
+    assert.equal(beach.coast.surf, true);
+    assert.deepEqual(beach.hint, { surf: true, gridUrl: GRID_URL });
+
+    const bay = await loadCoast(GALVESTON, { sources: coastal({ fetchBeachForecast: async () => null }).live });
+    assert.equal(bay.coast.surf, false);
+    assert.equal(bay.coast.beach, null);
+    assert.deepEqual(bay.hint, { surf: false, gridUrl: null });
+});
+
+// ---------------------------------------------------------------------------
+// waterTrendSource
+// ---------------------------------------------------------------------------
+
+test('fresh water: the month\'s trend comes from the selected sensor, with its normals for the date', async (t) => {
+    pinClock(t);
+    const { live, asked } = sources();
+    const source = waterTrendSource({ location: CHICAGO, mode: 'fresh', station: NEAR, coast: null, timezone: 'America/Chicago' }, { sources: live });
+
+    assert.equal(source.key, 'usgs:USGS-near:06-15');
+    assert.equal(source.source, 'sensor');
+    assert.deepEqual(await source.load(), { daily: [{ day: '2026-06-14', v: 60 }], normal: { p25: 58, p50: 61, p75: 64 } });
+    assert.deepEqual(askedFor(asked, 'fetchTempNormals'), ['fetchTempNormals(USGS-near,06-15)']);
+});
+
+test('fresh water: normals are a bonus, and an estimated temperature has no trend', async () => {
+    const { live } = sources({ fetchTempNormals: fails() });
+    const about = { location: CHICAGO, mode: 'fresh', coast: null, timezone: 'America/Chicago' };
+    assert.deepEqual(await waterTrendSource({ ...about, station: NEAR }, { sources: live }).load(), { daily: [{ day: '2026-06-14', v: 60 }], normal: null });
+    assert.equal(waterTrendSource({ ...about, station: null }, { sources: live }), null);
+});
+
+test('salt water: the trend follows the reading: the tide station\'s own record, or the satellite cell', async (t) => {
+    pinClock(t);
+    // A day of hourly readings, 70°F and 72°F by turns: a daily mean of 71°F.
+    const hourly = Array.from({ length: 24 }, (_, hour) => ({ t: Date.UTC(2026, 5, 14, hour), v: hour % 2 ? 72 : 70 }));
+    const { live, asked } = sources({ fetchCoastWaterTempHistory: async () => hourly });
+    const about = { location: GALVESTON, mode: 'inshore', station: null, timezone: 'America/Chicago' };
+
+    const station = waterTrendSource({ ...about, coast: { tidal: true, waterTemp: { kind: 'station', stationId: '8771450', tempF: 79.5 } } }, { sources: live });
+    assert.deepEqual([station.key, station.source], ['coops:8771450:06-15', 'tide-station']);
+    assert.deepEqual(await station.load(), { daily: [{ day: '2026-06-14', v: 71 }], normal: null });
+    assert.deepEqual(askedFor(asked, 'fetchCoastWaterTempHistory'), ['fetchCoastWaterTempHistory(8771450)']);
+
+    const satellite = waterTrendSource({ ...about, coast: { tidal: true, waterTemp: { kind: 'satellite', tempF: 78 } } }, { sources: live });
+    assert.deepEqual([satellite.key, satellite.source], ['sst:29.3,-94.8:06-15', 'satellite']);
+    assert.deepEqual(await satellite.load(), { daily: [{ day: '2026-06-14', v: 77 }], normal: null });
+});
+
+// ---------------------------------------------------------------------------
+// loadWaveForecast, loadNearbyWater
+// ---------------------------------------------------------------------------
+
+test('the wave forecast off a beach comes with its grid cell to remember, which is tried first next time', async () => {
+    const { live, asked } = sources({ fetchWaveForecast: async (lat, lon, { knownGridUrl }) => ({ gridUrl: knownGridUrl ?? GRID_URL, periods: [{ start: 1, end: 2, heightFt: 3 }] }) });
+    const found = await loadWaveForecast(GALVESTON, { sources: live });
+    assert.deepEqual(found.waves.periods, [{ start: 1, end: 2, heightFt: 3 }]);
+    assert.deepEqual(found.hint, { surf: true, gridUrl: GRID_URL });
+
+    const known = 'https://api.weather.gov/gridpoints/HGX/71,61';
+    const again = await loadWaveForecast(GALVESTON, { sources: live, hint: { surf: true, gridUrl: known } });
+    assert.equal(again.waves.gridUrl, known);
+    assert.deepEqual(asked, ['fetchWaveForecast(29.3,-94.8)', 'fetchWaveForecast(29.3,-94.8)']);
+});
+
+test('no wave forecast off this beach: an empty one, so it is not looked for again, and nothing to remember', async () => {
+    const { live } = sources({ fetchWaveForecast: async () => null });
+    assert.deepEqual(await loadWaveForecast(GALVESTON, { sources: live }), { waves: { gridUrl: null, periods: [] } });
+});
+
+const bundled = (name) => JSON.parse(readFileSync(new URL(`../data/${name}`, import.meta.url)));
+
+test('a town is offered the lakes and the salt water around it, from the bundled lists', async () => {
+    const lists = { loadLakeList: async () => bundled('lakes.json'), loadStationList: async () => bundled('coops-stations.json') };
+    const charlotte = await loadNearbyWater({ lat: 35.23, lon: -80.84, name: 'Charlotte, North Carolina' }, { sources: sources(lists).live });
+    assert.deepEqual(charlotte.lakes.map((lake) => lake.name).sort(), ['Lake Norman', 'Lake Wylie']);
+    assert.deepEqual(charlotte.salt, []);
+
+    const tampa = await loadNearbyWater({ lat: 27.95, lon: -82.46, name: 'Tampa, Florida' }, { sources: sources(lists).live });
+    assert.ok(tampa.salt.length > 0 && tampa.salt.every((water) => water.kind === 'salt'), 'Tampa has bays');
+});
+
+test('a list that fails to load leaves the other standing', async () => {
+    const { live } = sources({ loadLakeList: fails(), loadStationList: async () => bundled('coops-stations.json') });
+    const tampa = await loadNearbyWater({ lat: 27.95, lon: -82.46, name: 'Tampa, Florida' }, { sources: live });
+    assert.equal('lakes' in tampa, false);
+    assert.ok(tampa.salt.length > 0);
+});
+
+test('a place that is itself a lake or a river is not offered other water, and no list is loaded', async () => {
+    const { live, asked } = sources();
+    assert.equal(await loadNearbyWater({ lat: 35.59, lon: -80.93, name: 'Lake Norman', kind: 'lake' }, { sources: live }), null);
+    assert.deepEqual(asked, []);
+});

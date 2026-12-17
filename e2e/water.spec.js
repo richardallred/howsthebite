@@ -30,6 +30,30 @@ test.describe('water temperature stations', () => {
         await expect(app.station('Clear Lake')).toHaveAttribute('aria-pressed', 'true');
     });
 
+    test('a station chosen while a refresh is still loading stays chosen', async ({ page, app }) => {
+        await app.open();
+
+        // Hold the 48-hour histories back: the refresh has its stations and is waiting on these.
+        let release;
+        const held = new Promise((resolve) => { release = resolve; });
+        await page.route(/\/continuous\/items/, async (route) => {
+            await held;
+            await route.fallback();
+        });
+        const waitingOnHistories = page.waitForRequest(/\/continuous\/items/);
+        await page.getByRole('button', { name: 'Refresh conditions' }).click();
+        await waitingOnHistories;
+
+        await app.station('Clear Lake').click();
+        release();
+
+        await app.loaded();
+        await expect(app.station('Clear Lake')).toHaveAttribute('aria-pressed', 'true');
+        await expect(app.station('Fox River')).toHaveAttribute('aria-pressed', 'false');
+        await expect(app.factor('Water temperature').locator('.factor-value')).toHaveText('71.6°F');
+        await expect(page.locator('#waterChart .chart-end-label')).toHaveText('72°');
+    });
+
     test('filters by lakes or rivers and falls back to a labelled estimate', async ({ page, api, app }) => {
         await app.open();
 
