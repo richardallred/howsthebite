@@ -123,6 +123,24 @@ test('everyone looking at the same place within five minutes shares one answer',
     assert.equal((await third.json()).weather.fetchedAt, now);
 });
 
+test('a failed write to the edge cache costs nobody their answer', async () => {
+    globalThis.caches.default.put = async () => { throw new Error('the cache is unavailable'); };
+
+    const response = await call(CHICAGO);
+    assert.equal(response.status, 200);
+    assert.equal(Math.round((await response.json()).weather.current.tempF), 72);
+
+    // On Cloudflare the writes are handed to waitUntil, which is not handed their failure either:
+    // the answer's own, and those of the stand-ins it was gathered through.
+    const handed = [];
+    const waited = await onRequestGet({
+        request: new Request(`https://howsthebite.test/api/conditions${CHICAGO}`), env: ON, waitUntil: (write) => handed.push(write),
+    });
+    assert.equal(waited.status, 200);
+    assert.equal(handed.length > 1, true);
+    await Promise.all(handed);
+});
+
 test('the same place asked a little differently is the same question; a different kind of water is not', async () => {
     await call(CHICAGO);
     const precise = await call(`?v=${SHAPE}&lon=-87.63000&lat=41.87804`);

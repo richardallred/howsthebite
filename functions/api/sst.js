@@ -110,7 +110,8 @@ export async function onRequestGet({ request, waitUntil }) {
                 'x-fetched-at': String(Date.now()),
             },
         });
-        const write = cache.put(cacheKey, stored.clone());
+        // A write that fails costs the next asker a fresh fetch, never this one their answer.
+        const write = cache.put(cacheKey, stored.clone()).catch(() => {});
         if (waitUntil) waitUntil(write);
         else await write;
         return reply(stored, 'miss');

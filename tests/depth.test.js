@@ -385,6 +385,24 @@ test('the proxy remembers that a lake has no depth map, too', async () => {
     assert.equal(upstreamCalls.length, calls);
 });
 
+test('a failed write to the edge cache costs nobody their contours', async () => {
+    globalThis.caches.default.put = async () => { throw new Error('the cache is unavailable'); };
+
+    const response = await call('?box=-84.8512,44.2731,-84.6288,44.4012');
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).depth.contours.map((c) => c.ft), [10]);
+
+    // On Cloudflare the write is handed to waitUntil, which is not handed its failure either.
+    const handed = [];
+    const waited = await onRequestGet({
+        request: new Request('https://example.test/api/depth?box=-84.8512,44.2731,-84.6288,44.4012'),
+        waitUntil: (write) => handed.push(write),
+    });
+    assert.equal(waited.status, 200);
+    assert.equal(handed.length, 1);
+    await Promise.all(handed);
+});
+
 test('the proxy serves the last good answer through an outage, and says so when it has none', async () => {
     await call('?box=-84.86,44.27,-84.62,44.41');
     now += 31 * 24 * 60 * 60 * 1000; // past fresh

@@ -236,6 +236,24 @@ test('the proxy finds the lake through NHD and answers with the shaped lake', as
     assert.deepEqual(calls, ['GET']);
 });
 
+test('a failed write to the edge cache costs nobody their lake', async (t) => {
+    globalThis.fetch = async () => new Response(JSON.stringify({ features: [SQUARE_NHD] }), { headers: { 'content-type': 'application/json' } });
+    globalThis.caches = { default: { match: async () => undefined, put: async () => { throw new Error('the cache is unavailable'); } } };
+    t.after(() => { delete globalThis.caches; });
+    const request = () => new Request('https://x/api/lake?lat=35.01&lon=-79.99');
+
+    const response = await onRequestGet({ request: request() });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).lake.name, 'Square Lake');
+
+    // On Cloudflare the write is handed to waitUntil, which is not handed its failure either.
+    const handed = [];
+    const waited = await onRequestGet({ request: request(), waitUntil: (write) => handed.push(write) });
+    assert.equal(waited.status, 200);
+    assert.equal(handed.length, 1);
+    await Promise.all(handed);
+});
+
 test('the proxy answers 502 when both sources fail and nothing is cached', async () => {
     globalThis.fetch = async () => new Response('busy', { status: 504 });
     const response = await onRequestGet({ request: new Request('https://x/api/lake?lat=35.01&lon=-79.99') });

@@ -108,6 +108,21 @@ test('answers with the reading and serves repeats from the cache', async () => {
     assert.equal(upstreamCalls.length, 2);
 });
 
+test('a failed write to the edge cache costs nobody their answer', async () => {
+    globalThis.caches.default.put = async () => { throw new Error('the cache is unavailable'); };
+
+    const response = await call('?lat=29.21&lon=-81.02');
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).tempF, 77.6);
+
+    // On Cloudflare the write is handed to waitUntil, which is not handed its failure either.
+    const handed = [];
+    const waited = await onRequestGet({ request: new Request('https://example.test/api/sst?lat=29.21&lon=-81.02'), waitUntil: (write) => handed.push(write) });
+    assert.equal(waited.status, 200);
+    assert.equal(handed.length, 1);
+    await Promise.all(handed);
+});
+
 test('a spot with no water nearby gets a null reading, not an error', async () => {
     upstreamResponse = () => new Response(JSON.stringify({ table: { rows: table.rows.slice(0, 2) } }), { status: 200 });
     const response = await call('?lat=29.21&lon=-81.02');

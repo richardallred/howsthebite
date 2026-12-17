@@ -148,9 +148,10 @@ export async function onRequestGet(context) {
 
     const body = JSON.stringify(conditions);
     if (cache) {
+        // A write that fails costs the next asker a fresh answer, never this one theirs.
         const write = cache.put(cacheKey, new Response(body, {
             headers: { 'content-type': JSON_TYPE, 'cache-control': `public, max-age=${FRESH_SECONDS}`, 'x-fetched-at': String(Date.now()) },
-        }));
+        })).catch(() => {});
         if (waitUntil) waitUntil(write);
         else await write;
     }
