@@ -70,7 +70,8 @@ export async function onRequestGet({ request, waitUntil }) {
                 'x-fetched-at': String(Date.now()),
             },
         });
-        const write = cache.put(cacheKey, stored);
+        // A write that fails costs the next asker a fresh fetch, never this one their answer.
+        const write = cache.put(cacheKey, stored).catch(() => {});
         if (waitUntil) waitUntil(write);
         else await write;
     }

@@ -6,14 +6,15 @@
 //           and on any request to a host that has no mock
 //   app   – small helpers for the things most tests do
 
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { test as base, expect } from '@playwright/test';
 
 import {
-    BLANK_TILE, DEFAULT_POINTS, DEFAULT_SCORE, DEFAULT_SPECIES, DEFAULT_STATIONS, NOW, alertsResponse, beachResponse,
-    continuousResponse, coopsResponse, dailyResponse, flowNormalsResponse, forecastResponse, gbifResponse, hourlyForecastResponse, latestContinuousResponse,
-    marineZonesResponse, monitoringLocationsResponse, nhdResponse, depthResponse, observationsResponse, overpassResponse, photonResponse, pointResponse, sstResponse,
-    stationsResponse, tempNormalsResponse, waveGridResponse,
+    BLANK_TILE, DEFAULT_POINTS, DEFAULT_SCORE, DEFAULT_SPECIES, DEFAULT_STATIONS, NOW, beachResponse, coopsResponse, depthResponse, gbifResponse,
+    nhdResponse, nwsAnswer, overpassResponse, photonResponse, sstResponse, standInFetch, usgsAnswer, usgsCollection,
 } from './api-mocks.js';
+import * as conditionsEndpoint from '../../functions/api/conditions.js';
 import { findLake } from '../../js/core/lake-shape.js';
 import { findDepth } from '../../js/core/depth.js';
 
@@ -33,8 +34,16 @@ const SERVICES = {
     'depth-noaa': 'encdirect.noaa.gov',
 };
 
-const PROXY_PATH = /\/api\/usgs\/(?:([a-z-]+)\/items|statistics\/(observationNormals))$/;
+const PROXY_PATH = /\/api\/usgs\/(?:[a-z-]+\/items|statistics\/observationNormals)$/;
 const NWS_PROXY_PATH = /\/api\/nws(\/.+)$/;
+
+// The site's own server runs inside the test process (the /api/conditions mock below).
+// While it works, its clock reads NOW like the page's and its fetch() reaches the stand-in
+// services; everything else in the process, Playwright included, keeps the real ones.
+const serverSide = new AsyncLocalStorage();
+const real = { now: Date.now, fetch: globalThis.fetch };
+Date.now = () => serverSide.getStore()?.now ?? real.now();
+globalThis.fetch = (...args) => (serverSide.getStore()?.fetch ?? real.fetch)(...args);
 
 export const test = base.extend({
     api: async ({ context }, use) => {
@@ -53,8 +62,14 @@ export const test = base.extend({
             // false: the site is plain static hosting, so /api/usgs and /api/nws are a 404 and the app goes direct.
             // true:  the Cloudflare Pages Functions are deployed and answer them.
             proxy: false,
-            failures: {}, // service name ('nws', 'photon', 'usgs', 'gbif', 'coops', 'beach', 'proxy', 'tiles') -> HTTP status, or 'network'
-            calls: [], // { service, url } for every mocked request; 'proxy' is /api/usgs, 'nws-proxy' is /api/nws
+            // Whether /api/conditions, which answers with a place's conditions in one request, is
+            // deployed as well. On its own switch, so the tests above it still see the browser
+            // gather everything; the real site has it wherever it has the proxies.
+            conditions: false,
+            failures: {}, // service name ('nws', 'photon', 'usgs', 'gbif', 'coops', 'beach', 'proxy', 'conditions', 'tiles') -> HTTP status, or 'network'
+            // { service, url } for every mocked request; 'proxy' is /api/usgs, 'nws-proxy' is /api/nws, 'conditions' is
+            // /api/conditions, and 'server:nws' (and so on) is a request the site's server made, not the browser.
+            calls: [],
             unexpected: [], // requests to hosts without a mock
             fail(service, status = 500) { this.failures[service] = status; },
             restore(service) { delete this.failures[service]; },
@@ -80,33 +95,17 @@ export const test = base.extend({
             return true;
         };
 
-        const usgs = (route, url, collection) => {
-            if (collection === 'latest-continuous') return json(route, latestContinuousResponse(url, api.stations));
-            if (collection === 'monitoring-locations') return json(route, monitoringLocationsResponse(url, api.stations));
-            if (collection === 'continuous') return json(route, continuousResponse(url, api.stations));
-            if (collection === 'daily') return json(route, dailyResponse(url, api.stations));
-            if (collection === 'observationNormals') {
-                const temperature = url.searchParams.get('parameter_code') === '00010';
-                return json(route, (temperature ? tempNormalsResponse : flowNormalsResponse)(url, api.stations));
-            }
+        const usgs = (route, url) => {
+            const answer = usgsAnswer(usgsCollection(url), url, api.stations);
+            if (answer) return json(route, answer);
             api.unexpected.push(url.href);
             return route.abort('blockedbyclient');
         };
 
         /** Answers a National Weather Service request. `url` is the address at api.weather.gov. */
         const nws = (route, url, headers = {}) => {
-            const answer = (body) => respond(route, 200, body, headers);
-            if (url.pathname.startsWith('/points/')) {
-                if ({ ...api.weather }.outsideCoverage) return respond(route, 404, { title: 'Data Unavailable For Requested Point' }, headers);
-                return answer(pointResponse(api.weather));
-            }
-            if (url.pathname.endsWith('/forecast')) return answer(forecastResponse(api.weather));
-            if (url.pathname.endsWith('/forecast/hourly')) return answer(hourlyForecastResponse(api.weather));
-            if (url.pathname.endsWith('/stations')) return answer(stationsResponse(api.weather));
-            if (url.pathname.endsWith('/observations')) return answer(observationsResponse(url, api.weather));
-            if (url.pathname === '/alerts/active') return answer(alertsResponse(api.alerts));
-            if (url.pathname === '/zones') return answer(marineZonesResponse());
-            if (/^\/gridpoints\/[A-Z]+\/\d+,\d+$/.test(url.pathname)) return answer(waveGridResponse(api.coast));
+            const answer = nwsAnswer(url, api);
+            if (answer) return respond(route, answer.status, answer.body, headers);
             api.unexpected.push(url.href);
             return route.abort('blockedbyclient');
         };
@@ -127,8 +126,25 @@ export const test = base.extend({
             api.calls.push({ service: 'proxy', url: url.href });
             if (!api.proxy) return respond(route, 404, { error: 'Not found' });
             if (failed(route, 'proxy')) return undefined;
-            const [, collection, statistic] = PROXY_PATH.exec(url.pathname);
-            return usgs(route, url, collection ?? statistic);
+            return usgs(route, url);
+        });
+
+        // The conditions endpoint: the Function itself (functions/api/conditions.js), with the
+        // stand-in services behind it, failing as the browser's would.
+        await context.route((url) => url.pathname.endsWith('/api/conditions'), async (route) => {
+            const url = route.request().url();
+            api.calls.push({ service: 'conditions', url });
+            if (!api.conditions) return respond(route, 404, { error: 'Not found' });
+            if (failed(route, 'conditions')) return undefined;
+            const services = standInFetch(api, {
+                failures: api.failures,
+                record: (service, asked) => api.calls.push({ service: `server:${service}`, url: asked }),
+                stray: (asked) => api.unexpected.push(asked),
+            });
+            const answer = await serverSide.run({ now: NOW, fetch: services }, () => conditionsEndpoint.onRequestGet({
+                request: new Request(url), env: { CONDITIONS_ENDPOINT: 'on' }, waitUntil() {},
+            }));
+            return route.fulfill({ status: answer.status, contentType: 'application/json', body: await answer.text() });
         });
 
         // The sea-surface-temperature proxy: deployed, or not, together with the USGS one.
@@ -193,7 +209,7 @@ export const test = base.extend({
                 case 'depth-noaa': return json(route, depthResponse(url, api.depth, lakeMemory.centre ?? lakeMemory.lakeAt, api.chart));
                 case 'overpass': return json(route, overpassResponse(new URLSearchParams(route.request().postData() ?? '').get('data') ?? '', lakeMemory));
                 case 'tiles': return route.fulfill({ status: 200, contentType: 'image/png', body: BLANK_TILE });
-                default: return usgs(route, url, /(?:collections\/([a-z-]+)\/items|statistics\/v0\/(observationNormals))$/.exec(url.pathname)?.slice(1).find(Boolean));
+                default: return usgs(route, url);
             }
         });
 

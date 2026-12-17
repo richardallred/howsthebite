@@ -30,6 +30,30 @@ test.describe('water temperature stations', () => {
         await expect(app.station('Clear Lake')).toHaveAttribute('aria-pressed', 'true');
     });
 
+    test('a station chosen while a refresh is still loading stays chosen', async ({ page, app }) => {
+        await app.open();
+
+        // Hold the 48-hour histories back: the refresh has its stations and is waiting on these.
+        let release;
+        const held = new Promise((resolve) => { release = resolve; });
+        await page.route(/\/continuous\/items/, async (route) => {
+            await held;
+            await route.fallback();
+        });
+        const waitingOnHistories = page.waitForRequest(/\/continuous\/items/);
+        await page.getByRole('button', { name: 'Refresh conditions' }).click();
+        await waitingOnHistories;
+
+        await app.station('Clear Lake').click();
+        release();
+
+        await app.loaded();
+        await expect(app.station('Clear Lake')).toHaveAttribute('aria-pressed', 'true');
+        await expect(app.station('Fox River')).toHaveAttribute('aria-pressed', 'false');
+        await expect(app.factor('Water temperature').locator('.factor-value')).toHaveText('71.6°F');
+        await expect(page.locator('#waterChart .chart-end-label')).toHaveText('72°');
+    });
+
     test('filters by lakes or rivers and falls back to a labelled estimate', async ({ page, api, app }) => {
         await app.open();
 
@@ -153,6 +177,40 @@ test.describe('USGS caching proxy', () => {
         await expect(page.locator('#waterSummary')).toContainText('USGS is rate-limiting requests right now.');
         expect(api.count('usgs')).toBe(0);
     });
+});
+
+test('a filter chosen while a refresh is loading gets its own gauge\'s history, not the one the refresh asked for', async ({ page, api, app }) => {
+    // At a searched lake the level comes from the lake's gauge. Under "Rivers" that gauge is out,
+    // and the thermometer, which is on a river and stays chosen, reads its own.
+    api.stations = api.stations.map((station) => (station.id === 'USGS-05500002'
+        ? { ...station, readings: { 62615: 759.32 } }
+        : station));
+    await app.open();
+    await app.search('Lake Norman', 'Lake Norman, North Carolina');
+    await expect(page.locator('#levelSource')).toContainText('USGS gauge: Clear Lake at Test Dam, IL');
+
+    // Hold back the lake gauge's history: only the refresh, begun under "All", asks for it.
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    await page.route(/\/continuous\/items.*USGS-05500002/, async (route) => {
+        await held;
+        await route.fallback();
+    });
+    const waitingOnLakeGauge = page.waitForRequest(/\/continuous\/items.*USGS-05500002/);
+    await page.getByRole('button', { name: 'Refresh conditions' }).click();
+    await waitingOnLakeGauge;
+
+    await page.getByRole('button', { name: 'Rivers' }).click();
+    await expect(page.locator('#levelSource')).toContainText('USGS gauge: Fox River near Testville, IL');
+    await expect(page.locator('#levelStats')).toContainText('+0.15 ft'); // Fox River's own 24 hours
+    release();
+    await app.loaded();
+
+    // The refresh's answer was for the lake gauge, whose level did not move.
+    await expect(page.locator('#levelSource')).toContainText('USGS gauge: Fox River near Testville, IL');
+    await expect(page.locator('#levelStats')).toContainText('3.42 ft');
+    await expect(page.locator('#levelStats')).toContainText('+0.15 ft');
+    await expect(page.locator('#levelChart .chart-end-label')).toHaveText('3.42');
 });
 
 test('a searched lake takes its level from the lake gauge even when the thermometer is on a river', async ({ page, api, app }) => {

@@ -54,11 +54,11 @@ let proxyAvailable = typeof document === 'undefined' ? false : null;
  *
  * `path` is the proxy's path, `directUrl` the same resource at USGS.
  */
-async function usgsRequest(path, directUrl, params, { signal } = {}) {
+async function usgsRequest(path, directUrl, params, { signal, transport } = {}) {
     if (proxyAvailable !== false) {
         try {
             const url = buildUrl(new URL(`${API.USGS_PROXY}/${path}`, document.baseURI), params);
-            const data = await fetchJson(url, { signal, timeoutMs: TIMEOUT_MS + 4000 });
+            const data = await fetchJson(url, { signal, timeoutMs: TIMEOUT_MS + 4000, transport });
             proxyAvailable = true;
             return data;
         } catch (error) {
@@ -70,7 +70,7 @@ async function usgsRequest(path, directUrl, params, { signal } = {}) {
             proxyAvailable = false;
         }
     }
-    return fetchJson(buildUrl(directUrl, { ...params, api_key: APP.USGS_API_KEY }), { signal, timeoutMs: TIMEOUT_MS });
+    return fetchJson(buildUrl(directUrl, { ...params, api_key: APP.USGS_API_KEY }), { signal, timeoutMs: TIMEOUT_MS, transport });
 }
 
 /** One collection of the OGC API (latest-continuous, monitoring-locations, continuous). */
@@ -101,14 +101,14 @@ function plausible(measure, value) {
  *   flow  { cfs, time }
  *   oxygen { mgL, time }, turbidity { fnu, time }   where the station has those probes
  */
-export async function findStations(lat, lon, { signal, radiusMi = APP.STATION_RADIUS_MI } = {}) {
+export async function findStations(lat, lon, { signal, radiusMi = APP.STATION_RADIUS_MI, transport } = {}) {
     const latest = await usgsJson('latest-continuous', {
         parameter_code: Object.keys(PARAMETERS).sort().join(','),
         bbox: boundingBox(snap(lat), snap(lon), radiusMi + GRID_MARGIN_MI).map((n) => n.toFixed(2)).join(','),
         time: `PT${APP.STATION_MAX_READING_AGE_H}H`,
         properties: 'monitoring_location_id,time_series_id,parameter_code,time,value,unit_of_measure',
         limit: 5000,
-    }, { signal });
+    }, { signal, transport });
 
     // A station can carry several sensors for one measure (e.g. at different depths): keep the freshest.
     const byStation = new Map();
@@ -172,7 +172,7 @@ export async function findStations(lat, lon, { signal, radiusMi = APP.STATION_RA
         properties: 'id,monitoring_location_name,site_type_code',
         skipGeometry: true,
         limit: 100,
-    }, { signal });
+    }, { signal, transport });
 
     const detailById = new Map(
         (details.features ?? []).map((feature) => [feature.id ?? feature.properties?.id, feature.properties ?? {}]),
@@ -198,7 +198,7 @@ export async function findStations(lat, lon, { signal, radiusMi = APP.STATION_RA
  * One continuous series for a station over the last `hours`, oldest first.
  * Values are returned as reported, except temperature which is converted to °F.
  */
-async function fetchSeries(stationId, parameterCode, timeSeriesId, { signal, hours = APP.HISTORY_HOURS } = {}) {
+async function fetchSeries(stationId, parameterCode, timeSeriesId, { signal, hours = APP.HISTORY_HOURS, transport } = {}) {
     const data = await usgsJson('continuous', {
         monitoring_location_id: stationId,
         parameter_code: parameterCode,
@@ -207,7 +207,7 @@ async function fetchSeries(stationId, parameterCode, timeSeriesId, { signal, hou
         properties: 'time,value,unit_of_measure',
         skipGeometry: true,
         limit: 5000,
-    }, { signal });
+    }, { signal, transport });
 
     const isTemp = PARAMETERS[parameterCode]?.measure === 'temp';
     const cutoff = Date.now() - hours * HOUR_MS;
@@ -244,14 +244,14 @@ const MIN_YEARS_OF_RECORD = 10;
  * @param {string} stationId  e.g. 'USGS-02334430'
  * @param {string} monthDay   'MM-DD' in the station's local calendar
  */
-export async function fetchFlowNormals(stationId, monthDay, { signal } = {}) {
+export async function fetchFlowNormals(stationId, monthDay, { signal, transport } = {}) {
     const data = await usgsRequest('statistics/observationNormals', `${API.USGS_STATS}/observationNormals`, {
         monitoring_location_id: stationId,
         parameter_code: '00060',
         computation_type: 'percentile',
         start_date: monthDay,
         end_date: monthDay,
-    }, { signal });
+    }, { signal, transport });
 
     for (const feature of data.features ?? []) {
         for (const series of feature.properties?.data ?? []) {
@@ -277,7 +277,7 @@ const DAILY_MEAN = '00003';
  * through yesterday. A station with sensors at more than one depth has more than one daily
  * series; the one with the most days is used.
  */
-export async function fetchDailyWaterTemps(station, { signal, days = APP.WATER_TREND_DAYS } = {}) {
+export async function fetchDailyWaterTemps(station, { signal, days = APP.WATER_TREND_DAYS, transport } = {}) {
     const data = await usgsJson('daily', {
         monitoring_location_id: station.id,
         parameter_code: '00010',
@@ -286,7 +286,7 @@ export async function fetchDailyWaterTemps(station, { signal, days = APP.WATER_T
         properties: 'time_series_id,time,value,unit_of_measure',
         skipGeometry: true,
         limit: 500,
-    }, { signal });
+    }, { signal, transport });
 
     const bySeries = new Map();
     for (const feature of data.features ?? []) {
@@ -311,14 +311,14 @@ const MIN_YEARS_OF_TEMPERATURE = 5; // temperature records are much younger than
  * @param {string} stationId  e.g. 'USGS-01646500'
  * @param {string} monthDay   'MM-DD'
  */
-export async function fetchTempNormals(stationId, monthDay, { signal } = {}) {
+export async function fetchTempNormals(stationId, monthDay, { signal, transport } = {}) {
     const data = await usgsRequest('statistics/observationNormals', `${API.USGS_STATS}/observationNormals`, {
         monitoring_location_id: stationId,
         parameter_code: '00010',
         computation_type: 'percentile',
         start_date: monthDay,
         end_date: monthDay,
-    }, { signal });
+    }, { signal, transport });
 
     let best = null;
     for (const feature of data.features ?? []) {

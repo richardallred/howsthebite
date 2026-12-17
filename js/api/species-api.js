@@ -22,7 +22,7 @@ export const speciesRegionKey = (lat, lon) => `${snap(lat).toFixed(1)},${snap(lo
  * Records per species key for the region around a coordinate: { [gbifSpeciesKey]: count }.
  * Species with no records are simply absent.
  */
-export async function fetchSpeciesCounts(lat, lon, { signal } = {}) {
+export async function fetchSpeciesCounts(lat, lon, { signal, transport } = {}) {
     const [centreLat, centreLon] = [snap(lat), snap(lon)];
     const url = new URL(API.GBIF);
     const set = (name, value) => url.searchParams.append(name, value);
@@ -41,7 +41,7 @@ export async function fetchSpeciesCounts(lat, lon, { signal } = {}) {
     for (const key of keys) set('taxonKey', key);
 
     // A short timeout: this refines the choices on offer and must never hold up the conditions.
-    const data = await fetchJson(url, { signal, timeoutMs: 5000 });
+    const data = await fetchJson(url, { signal, timeoutMs: 5000, transport });
     const facet = (data.facets ?? []).find((entry) => entry.field === 'SPECIES_KEY');
     return Object.fromEntries((facet?.counts ?? []).map((entry) => [entry.name, entry.count]));
 }

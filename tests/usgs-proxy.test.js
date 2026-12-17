@@ -118,6 +118,26 @@ test('serves repeat questions from the cache while fresh, then refetches', async
     assert.equal(upstreamCalls.length, 2);
 });
 
+test('a failed write to the edge cache costs nobody their answer', async () => {
+    globalThis.caches.default.put = async () => { throw new Error('the cache is unavailable'); };
+
+    const response = await call('latest-continuous/items', '?bbox=1,2,3,4');
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), '{"features":[1]}');
+
+    // On Cloudflare the write is handed to waitUntil, which is not handed its failure either.
+    const handed = [];
+    const waited = await onRequestGet({
+        request: new Request('https://example.test/api/usgs/latest-continuous/items?bbox=1,2,3,4'),
+        env: { USGS_API_KEY: 'secret-key' },
+        params: { path: ['latest-continuous', 'items'] },
+        waitUntil: (write) => handed.push(write),
+    });
+    assert.equal(waited.status, 200);
+    assert.equal(handed.length, 1);
+    await Promise.all(handed);
+});
+
 test('station names are cached for a day', async () => {
     await call('monitoring-locations/items', '?id=USGS-1');
     now += 23 * 60 * 60 * 1000;

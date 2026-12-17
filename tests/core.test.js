@@ -7,7 +7,7 @@ import { majorPeriods, moonAge, moonInfo, moonTransit, moonTransits } from '../j
 import { sunAltitude, sunTimes } from '../js/core/sun.js';
 import { changeOver, classifyTrend, lastHours, valueAt } from '../js/core/trend.js';
 import {
-    HOUR_MS, boundingBox, distanceMiles, niceTicks, prettySiteName, timeAgo,
+    HOUR_MS, boundingBox, debounce, distanceMiles, niceTicks, prettySiteName, timeAgo,
 } from '../js/core/util.js';
 import { compassPoint, describeSky, iconCodes } from '../js/core/sky.js';
 
@@ -92,6 +92,29 @@ test('prettySiteName tidies USGS station names', () => {
     assert.equal(prettySiteName('CATAWBA RIVER AT NC HIGHWAY 16 NEAR MILLERSVILLE, NC'),
         'Catawba River at NC Highway 16 near Millersville, NC');
     assert.equal(prettySiteName(''), 'Unnamed station');
+});
+
+test('debounce waits for a pause, runs once with the last arguments, and can be called off', (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const calls = [];
+    const soon = debounce((value) => calls.push(value), 300);
+
+    soon('m');
+    t.mock.timers.tick(200);
+    soon('ma');
+    t.mock.timers.tick(299);
+    assert.deepEqual(calls, []);
+    t.mock.timers.tick(1);
+    assert.deepEqual(calls, ['ma']);
+
+    // Called off: what was waiting never runs, and the next call starts afresh.
+    soon('mad');
+    soon.cancel();
+    t.mock.timers.tick(1000);
+    assert.deepEqual(calls, ['ma']);
+    soon('madison');
+    t.mock.timers.tick(300);
+    assert.deepEqual(calls, ['ma', 'madison']);
 });
 
 test('timeAgo', () => {

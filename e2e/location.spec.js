@@ -31,6 +31,25 @@ test.describe('place search', () => {
         await expect(page.getByRole('heading', { level: 1 })).toHaveText('Madison, Wisconsin');
     });
 
+    // Typing starts a search after a pause, and Enter starts one at once. When the answer takes
+    // longer than the pause (a slow connection), the paused search must not cancel Enter's.
+    test('pressing Enter straight away still picks the best match when the search is slow to answer', async ({ page, context, api, app }) => {
+        await app.open();
+        await context.route((url) => url.hostname === 'photon.komoot.io', async (route) => {
+            await new Promise((resolve) => { setTimeout(resolve, 600); }); // twice the typing pause
+            return route.fallback();
+        });
+        const input = page.getByRole('combobox', { name: 'Search for a place' });
+        await input.fill('Madison');
+        await input.press('Enter');
+
+        await expect(page.getByRole('heading', { level: 1 })).toHaveText('Madison, Wisconsin');
+        await app.loaded();
+        await expect(input).toHaveValue('');
+        await expect(page.locator('#searchResults')).toBeHidden();
+        expect(api.count('photon')).toBe(1); // one question, not one for the typing and one for Enter
+    });
+
     test('finds lakes by name and prefers a lake sensor for them', async ({ page, app }) => {
         await app.open();
         await page.getByRole('combobox', { name: 'Search for a place' }).fill('Lake Norman');

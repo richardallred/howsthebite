@@ -12,7 +12,7 @@
 // `npm start`) the direct failure is reported as it always was.
 
 import { API } from '../config.js';
-import { HttpError, fetchJson } from './http.js';
+import { HttpError, fetchJson, isAbort } from './http.js';
 
 const HEADERS = { Accept: 'application/geo+json' };
 
@@ -32,8 +32,8 @@ const fromProxy = (error) => error instanceof HttpError && error.headers?.get('x
  * GET JSON from an api.weather.gov URL. Rejects as fetchJson does: HttpError for an HTTP
  * error status, AbortError when cancelled, TimeoutError when too slow.
  */
-export async function nwsFetch(url, { signal, timeoutMs } = {}) {
-    const options = { signal, timeoutMs, headers: HEADERS };
+export async function nwsFetch(url, { signal, timeoutMs, transport } = {}) {
+    const options = { signal, timeoutMs, headers: HEADERS, transport };
     if (route === 'proxy') return fetchJson(proxied(url), options);
     try {
         return await fetchJson(url, options);
@@ -47,12 +47,16 @@ export async function nwsFetch(url, { signal, timeoutMs } = {}) {
             route = 'proxy';
             return data;
         } catch (proxyError) {
+            // Cancelled, or out of time: that is what became of the request, whichever route it was on.
+            if (isAbort(proxyError) || proxyError?.name === 'TimeoutError') throw proxyError;
             if (fromProxy(proxyError)) {
                 route = 'proxy';
                 throw proxyError; // NWS's own answer, e.g. 404 for a spot it does not cover
             }
-            // The stand-in answered with something of its own (a static host's 404 page): there is none.
-            if (proxyError instanceof HttpError || proxyError instanceof SyntaxError) route = 'direct-only';
+            // A static host answers the stand-in's address with its 404, or with a page: there is none.
+            // Any other failure may be a stand-in in trouble, which the next request can try again.
+            const notDeployed = (proxyError instanceof HttpError && [404, 405].includes(proxyError.status)) || proxyError instanceof SyntaxError;
+            if (notDeployed) route = 'direct-only';
             throw error;
         }
     }

@@ -17,6 +17,7 @@ No framework and nothing to compile: plain HTML, CSS and ES modules. The app its
 - [Tests](#tests)
 - [Deploying to Cloudflare Pages](#deploying-to-cloudflare-pages)
   - [Automatic deploys (GitHub Actions)](#automatic-deploys-github-actions)
+  - [The conditions endpoint](#the-conditions-endpoint)
   - [The USGS proxy](#the-usgs-proxy)
   - [The sea-temperature proxy](#the-sea-temperature-proxy)
   - [The depth-contour proxy](#the-depth-contour-proxy)
@@ -108,7 +109,7 @@ one elsewhere gives a 404. The page has to be served over `http://localhost` or 
 `index.html` from disk will not work because browsers block ES modules and service workers on
 `file://`.
 
-To run it the way it runs in production, with the security headers and the USGS proxy:
+To run it the way it runs in production, with the security headers, the proxies and the conditions endpoint:
 
 ```bash
 npm run preview     # builds dist/ and serves it with Cloudflare's local runtime at http://localhost:8788
@@ -125,7 +126,7 @@ Without that file the preview still works; the proxy just calls USGS anonymously
 ## Tests
 
 ```bash
-npm test            # unit tests: scoring, tides and salt water, lures, regional species, sun and moon, alerts, the proxies
+npm test            # unit tests: scoring, tides and salt water, lures, regional species, sun and moon, alerts, loading a place's conditions, the conditions endpoint, the proxies
 npm run test:e2e    # browser tests (Playwright): the whole app, desktop and phone layouts
 npm run test:all    # both
 ```
@@ -136,16 +137,23 @@ have with `PLAYWRIGHT_CHANNEL=chrome npm run test:e2e`.
 They never call the real services. Every external request is answered from fixtures in
 `e2e/support/api-mocks.js` and the clock is pinned, so runs are repeatable, fast (about 15 seconds)
 and spend none of the USGS rate limit. A test fails if the page makes a request that has no mock,
-throws an uncaught error, or violates the Content-Security-Policy.
+throws an uncaught error, or violates the Content-Security-Policy. Where a test switches the
+[conditions endpoint](#the-conditions-endpoint) on, the Function itself runs inside the test
+process, with the same fixtures answering the requests it makes.
 
 To run the same tests against the production-style preview (this is what checks the policy in
 `_headers`): start `npm run preview`, then `E2E_BASE_URL=http://localhost:8788 npm run test:e2e`.
 
 ## Deploying to Cloudflare Pages
 
-The site is static files plus one small server function, which fits Cloudflare Pages' free plan.
-`wrangler.toml` holds the configuration, `npm run build` assembles `dist/`, and anything under
-`functions/` is deployed as a Pages Function automatically.
+The site is static files plus a handful of small server functions. `wrangler.toml` holds the
+configuration, `npm run build` assembles `dist/`, and anything under `functions/` is deployed as
+a Pages Function automatically.
+
+Everything but one function is light enough for Cloudflare's free plan. The exception is
+[the conditions endpoint](#the-conditions-endpoint), which is meant for an account on the
+Workers Paid plan and is switched off with one line in `wrangler.toml` where there is none; the
+site works the same without it, just with more requests from each browser.
 
 One-time setup:
 
@@ -251,6 +259,59 @@ published files, so any change makes `sw.js` differ and browsers see a new versi
 for one on every page load and whenever it comes back into view, and reloads itself once when the
 new version takes over. Without that, an open tab or an installed app would keep running the
 scripts it loaded earlier, possibly for days.
+
+### The conditions endpoint
+
+`functions/api/conditions.js` answers `GET /api/conditions?lat=…&lon=…&v=1` with everything the
+page gathers to score a place: the weather with its history, forecasts and alerts, the USGS
+stations nearby with the last 48 hours of the nearest one and its normal flow, the tides and
+beach forecast at the coast, and which fish are recorded in the region. It runs the same module
+the browser runs (`js/api/conditions.js`), so one piece of code decides what a place's
+conditions are. The score is still worked out in the browser, from that answer and the
+visitor's own choices.
+
+- **One request in place of a couple of dozen**, made to this site instead of from the
+  visitor's browser to each service.
+- **Everyone looking at the same place shares one answer** for five minutes. A place is its
+  coordinates rounded to about 100 m, which is how the app keeps them. Behind the endpoint, the
+  Weather Service and USGS are reached through the two proxies described below, called in
+  process, so their own caches, the USGS key and their last-good-answer in an outage all apply.
+- **It answers for nobody in particular**: the nearest station, no filter. Someone with a saved
+  station or the Lakes or Rivers filter gets the same answer, and their browser fetches the two
+  histories of their own station. A beach's wave-forecast cell, found once per browser, stays
+  remembered there.
+- **The page gives it a head start, not the whole visit.** An answer already kept at the edge
+  arrives in a fraction of a second. A place nobody has asked about in the last five minutes
+  has to be gathered by the function first, which can take several seconds. If no answer has
+  come after 1.5 seconds the browser starts gathering the conditions itself as well, and the
+  page shows whichever arrives first. The request to the endpoint is left open, so the function
+  finishes and keeps the place for the next visitor; the price is that such a place is
+  gathered twice, once by each.
+- **The page does not depend on it.** A 404 on the first request (plain static hosting,
+  `npm start`, the switch off) means there is no endpoint here, and it is left alone for five
+  minutes before being asked once more, in case that was a deploy in progress. Any other
+  failure, or a wait past 12 seconds, sets it aside for that load only. Either way the browser
+  gathers the conditions itself, as it did before the endpoint existed. When
+  the Weather Service is the one failing, the endpoint answers 502, keeps nothing, and the page
+  reports the failure in its usual words.
+- **The switch is `CONDITIONS_ENDPOINT` in `wrangler.toml`**: `"on"` serves it, anything else
+  makes the address a 404. An answer that is not already cached means reading a few megabytes
+  of JSON from the services, which measured at roughly 10 to 35 ms of processor time (on a
+  laptop, against stand-in data of realistic size). That is at or past what the free plan
+  allows a request, hence the paid plan; check Cloudflare's current limits before relying on
+  either figure.
+- **`v` is the version of the answer's shape** (`SHAPE` in `js/api/conditions-api.js`). A page
+  kept by a service worker can meet an endpoint from a newer release, so the endpoint answers
+  only the version it writes and refuses any other with a 400, which the page treats as a
+  failure and loads the long way. Raise it when the answer changes in a way an older page
+  would trip on.
+- **Nothing in the function limits how often it is asked.** A request for a place nobody has
+  looked at in the last five minutes sets off 12 to 26 requests to the services, so if the
+  address is ever abused, add a Cloudflare rate-limiting rule for `/api/conditions`.
+
+The `x-cache` response header reports `hit`, `miss` or, where there is no edge cache, `bypass`.
+On a host that will never have the endpoint, setting `API.CONDITIONS` to `''` in `js/config.js`
+saves the one request that finds that out.
 
 ### The USGS proxy
 
@@ -937,12 +998,21 @@ visits. Cloudflare adds the script when it is switched on for the Pages project;
 cookies and, by Cloudflare's own description, does not fingerprint visitors or track them across
 sites; it reports page views and page-load timings. Switch it off in the Cloudflare dashboard to
 remove it. Your saved places and the last loaded conditions stay in your
-browser's local storage. To fetch conditions, coordinates rounded to about 100 m go to the National Weather
+browser's local storage. To fetch conditions, coordinates rounded to about 100 m go to this site's
+[conditions endpoint](#the-conditions-endpoint), which asks the services below on your behalf, so
+they hear from the site's server and not from your browser. The function stores nothing but the
+answer, kept for five minutes under those coordinates and given to anyone who asks about the same
+place; Cloudflare, which hosts the site, handles the request like any other to it. Where the
+endpoint is switched off or does not answer, your browser asks the services itself: the same
+rounded coordinates go to the National Weather
 Service; USGS (or this site's proxy in front of it) is only asked about a box roughly 130 miles
 across, snapped to a 7-mile grid, and then about the individual gauges it found there. GBIF is asked which fish are
 recorded in a box about 140 miles across on a half-degree grid. Near the coast, NOAA is asked for
 the tides at the nearest station, and the Weather Service's beach-forecast service is sent the
-same rounded coordinates. Following an Amazon link takes you to Amazon, which then sees the
+same rounded coordinates. Either way your browser itself still asks for the last month of water
+temperature at the station in use (USGS or the proxy inland, NOAA or the sea-temperature proxy at
+the coast) and, at a surf beach whose forecast gives no surf height, asks the Weather Service for
+the wave forecast just offshore. Following an Amazon link takes you to Amazon, which then sees the
 search and, if an Associates tag is configured, that you came from this site. For the lake map, the box around the lake's outline goes to this site's proxy, or without it to the Michigan DNR's and NOAA's map services; for the inshore depth chart, a box about 12 km across on a 2 km grid, to the proxy or to NOAA. The text you type in the search
 box goes to Photon. Your
 location is requested only when you press "Use my location".
@@ -970,11 +1040,14 @@ js/
     coast-api.js        NOAA tides and water temperature, NWS beach and wave forecasts, sea temperature
     depth-api.js        Depth contours for the lake map, through the proxy or straight from the sources
     usgs-api.js         USGS stations: water temperature, level, flow, their history and flow normals
+    conditions.js       A place's conditions, loaded together from the modules above, in the browser or on the server: no page, state or storage access (unit tested)
+    conditions-api.js   The same conditions from this site's /api/conditions, where it is deployed
   core/                 Pure logic with no DOM access (unit tested)
     scoring.js          The fishing score (fresh, inshore, surf), and scored series and best windows ahead
     lures.js            Lure and bait suggestions for the season and the conditions
     tides.js            Tide height and movement between predicted highs and lows
     species.js          Which groups of fish live in a region, and what to call them
+    stations.js         Which nearby USGS station the water temperature, and which gauge the level and flow, are read from
     alerts.js           Which NWS alerts matter on the water
     trend.js            Time-based trend analysis, and weather fronts from the barometer
     fronts.js           Fronts and rain on the way, from the hour-by-hour forecast
@@ -999,6 +1072,7 @@ data/
 functions/
   _middleware.js        Cloudflare Pages Function: redirects the old pages.dev address
   fishing/[[path]].js   Cloudflare Pages Function: place pages with the place in their title and meta tags
+  api/conditions.js     Cloudflare Pages Function: a place's conditions in one answer, shared by everyone looking at it
   api/usgs/[[path]].js  Cloudflare Pages Function: caching proxy for the USGS API
   api/sst.js            Cloudflare Pages Function: satellite sea-surface temperature
   api/depth.js          Cloudflare Pages Function: depth contours for a lake, read, thinned and cached
@@ -1009,7 +1083,7 @@ scripts/sitemap.mjs     The sitemap, worked out from the pages and the places th
 scripts/serve.mjs       Local static server (npm start, browser tests) that also serves place addresses
 tests/                  Unit tests (node --test)
 e2e/                    Browser tests (Playwright)
-  support/api-mocks.js  Fixture responses for every external service
+  support/api-mocks.js  Fixture responses for every external service, for the browser and for the site's own server
   support/fixtures.js   Shared test setup: mocked network, pinned clock, helpers
 playwright.config.js
 vendor/leaflet/         Leaflet 1.9.4 (BSD-2-Clause)
@@ -1031,6 +1105,10 @@ CSS `color-mix()` and `:has()`, `ResizeObserver` and `IntersectionObserver`.
 - **"USGS is rate-limiting requests"**: without the proxy, USGS allows 1,000 requests an hour per
   IP address. Wait for the hour to roll over, or run through the proxy (`npm run preview`, or the
   deployed site) with a key.
+- **`/api/conditions` answers with Cloudflare's "exceeded resource limits" page**: the account
+  is not on the Workers Paid plan (see [The conditions endpoint](#the-conditions-endpoint)).
+  Visitors are not affected, because the page then gathers the conditions itself, but every
+  load wastes a request: set `CONDITIONS_ENDPOINT = "off"` in `wrangler.toml` and deploy.
 - **"Use my location" does nothing useful**: the browser blocked location access. Allow it in the
   site settings, or search for a place instead.
 - **Something works locally but not when deployed**: open the browser console and look for a

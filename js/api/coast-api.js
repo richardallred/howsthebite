@@ -14,7 +14,7 @@
 
 import { API } from '../config.js';
 import { HOUR_MS, distanceMiles, isNum } from '../core/util.js';
-import { HttpError, buildUrl, fetchJson, isAbort } from './http.js';
+import { HttpError, buildUrl, fetchJson, isAbort, until } from './http.js';
 import { nwsFetch } from './nws.js';
 
 const TIMEOUT_MS = 8000; // everything here is optional: the score copes without it
@@ -23,24 +23,32 @@ const HAS_WATER_TEMP = 2;
 
 let stationList = null;
 
-/** The bundled CO-OPS station list: [[id, name, lat, lon, flags], …]. Loaded once. */
+/**
+ * The bundled CO-OPS station list: [[id, name, lat, lon, flags], …]. Loaded once, for
+ * everyone who asks, so no caller's `signal` goes with the request: a caller that gives up
+ * stops waiting, and the list still arrives for the rest.
+ */
 export function loadStationList(signal) {
     if (!stationList) {
-        stationList = fetchJson(new URL('/data/coops-stations.json', document.baseURI), { signal, timeoutMs: TIMEOUT_MS })
+        stationList = fetchJson(new URL('/data/coops-stations.json', document.baseURI), { timeoutMs: TIMEOUT_MS })
             .catch((error) => {
                 stationList = null; // try again next time
                 throw error;
             });
     }
-    return stationList;
+    return until(signal, stationList);
 }
 
 /**
  * The CO-OPS stations nearest a point: { tide: [...], temp: [...] }, each nearest first,
  * as { id, name, lat, lon, distanceMi }. Both lists are empty far from the sea.
  */
-export async function nearestCoastStations(lat, lon, { signal, tideWithinMi = 12, tempWithinMi = 30 } = {}) {
-    const rows = await loadStationList(signal);
+export async function nearestCoastStations(lat, lon, { signal, ...within } = {}) {
+    return stationsNear(await loadStationList(signal), lat, lon, within);
+}
+
+/** The same, from a station list already in hand (`rows` as loadStationList gives them). */
+export function stationsNear(rows, lat, lon, { tideWithinMi = 12, tempWithinMi = 30 } = {}) {
     const near = (flag, withinMi, count) => rows
         .filter((row) => row[4] & flag)
         .map(([id, name, stationLat, stationLon]) => ({ id, name, lat: stationLat, lon: stationLon, distanceMi: distanceMiles(lat, lon, stationLat, stationLon) }))
@@ -51,10 +59,10 @@ export async function nearestCoastStations(lat, lon, { signal, tideWithinMi = 12
 }
 
 /** CO-OPS answers some failures with HTTP 200 and an `error` object, others with HTTP 400. */
-async function coops(params, signal) {
+async function coops(params, { signal, transport }) {
     const data = await fetchJson(buildUrl(API.COOPS, {
         ...params, time_zone: 'gmt', units: 'english', format: 'json', application: 'fishing-conditions',
-    }), { signal, timeoutMs: TIMEOUT_MS });
+    }), { signal, timeoutMs: TIMEOUT_MS, transport });
     if (data?.error) throw new Error(data.error.message ?? 'CO-OPS returned an error');
     return data;
 }
@@ -66,12 +74,12 @@ const stamp = (time) => new Date(time).toISOString().slice(0, 16).replace(/-/g, 
  * Predicted highs and lows from a day back to about three and a half days ahead:
  * [{ t, heightFt, type: 'H'|'L' }], oldest first. Heights are above mean lower low water.
  */
-export async function fetchTides(stationId, { signal, now = Date.now() } = {}) {
+export async function fetchTides(stationId, { signal, now = Date.now(), transport } = {}) {
     const data = await coops({
         product: 'predictions', interval: 'hilo', datum: 'MLLW', station: stationId,
         // From far enough back for coasts with one tide a day, to past the end of the day after tomorrow.
         begin_date: stamp(now - 30 * HOUR_MS), range: 112,
-    }, signal);
+    }, { signal, transport });
     return (data.predictions ?? [])
         .map((entry) => ({ t: gmt(entry.t), heightFt: Number.parseFloat(entry.v), type: entry.type === 'H' ? 'H' : 'L' }))
         .filter((entry) => isNum(entry.t) && isNum(entry.heightFt))
@@ -81,9 +89,9 @@ export async function fetchTides(stationId, { signal, now = Date.now() } = {}) {
 const MAX_WATER_TEMP_AGE_MS = 6 * HOUR_MS;
 
 /** Latest water temperature at a station: { tempF, time }, or null if it is not reporting. */
-export async function fetchCoastWaterTemp(stationId, { signal, now = Date.now() } = {}) {
+export async function fetchCoastWaterTemp(stationId, { signal, now = Date.now(), transport } = {}) {
     try {
-        const data = await coops({ product: 'water_temperature', station: stationId, date: 'latest' }, signal);
+        const data = await coops({ product: 'water_temperature', station: stationId, date: 'latest' }, { signal, transport });
         const latest = data.data?.[data.data.length - 1];
         const tempF = Number.parseFloat(latest?.v);
         const time = gmt(latest?.t);
@@ -99,11 +107,11 @@ export async function fetchCoastWaterTemp(stationId, { signal, now = Date.now() 
  * Hourly water temperature at a station over the last `days`, oldest first: [{ t, v }] in °F.
  * CO-OPS serves up to a year of hourly values in one request; a month is about 35 KB.
  */
-export async function fetchCoastWaterTempHistory(stationId, { signal, days = 30, now = Date.now() } = {}) {
+export async function fetchCoastWaterTempHistory(stationId, { signal, days = 30, now = Date.now(), transport } = {}) {
     const data = await coops({
         product: 'water_temperature', interval: 'h', station: stationId,
         begin_date: stamp(now - days * 24 * HOUR_MS), range: days * 24,
-    }, signal);
+    }, { signal, transport });
     return (data.data ?? [])
         .map((entry) => ({ t: gmt(entry.t), v: Number.parseFloat(entry.v) }))
         .filter((point) => isNum(point.t) && isNum(point.v) && point.v >= 28 && point.v <= 100)
@@ -142,7 +150,7 @@ const BEACH_SEARCH_METRES = 5000; // forecast areas are thin strips along the sh
  * Fields are null when the local office issues no surf forecast at this time of year.
  * @returns {null | { beach: string, rip: 'low'|'moderate'|'high'|null, surfFt: number|null, waterTempF: number|null }}
  */
-export async function fetchBeachForecast(lat, lon, { signal } = {}) {
+export async function fetchBeachForecast(lat, lon, { signal, transport } = {}) {
     const data = await fetchJson(buildUrl(API.NWS_BEACH, {
         f: 'json',
         geometry: `${lon},${lat}`,
@@ -153,7 +161,7 @@ export async function fetchBeachForecast(lat, lon, { signal } = {}) {
         units: 'esriSRUnit_Meter',
         outFields: 'beachname,rip,surf,wtemp,productdat',
         returnGeometry: false,
-    }), { signal, timeoutMs: TIMEOUT_MS });
+    }), { signal, timeoutMs: TIMEOUT_MS, transport });
     if (data?.error) throw new Error(data.error.message ?? 'Beach forecast query failed');
     const attributes = data.features?.[0]?.attributes;
     if (!attributes) return null;
@@ -215,9 +223,9 @@ export function parseWaveGrid(grid) {
  * `knownGridUrl` (from an earlier visit) skips the search.
  * @returns {null | { gridUrl: string, periods: Array<{ start, end, heightFt }> }}
  */
-export async function fetchWaveForecast(lat, lon, { signal, knownGridUrl = null } = {}) {
+export async function fetchWaveForecast(lat, lon, { signal, knownGridUrl = null, transport } = {}) {
     const read = async (gridUrl) => {
-        const periods = parseWaveGrid(await nwsFetch(gridUrl, { signal, timeoutMs: TIMEOUT_MS }));
+        const periods = parseWaveGrid(await nwsFetch(gridUrl, { signal, timeoutMs: TIMEOUT_MS, transport }));
         return periods.length ? { gridUrl, periods } : null;
     };
     if (knownGridUrl) {
@@ -231,7 +239,7 @@ export async function fetchWaveForecast(lat, lon, { signal, knownGridUrl = null 
     const probes = await Promise.all(PROBE_BEARINGS.map(async (bearing) => {
         const [probeLat, probeLon] = offset(lat, lon, bearing, PROBE_KM);
         try {
-            const zones = await nwsFetch(`${API.NWS}/zones?type=coastal&point=${probeLat},${probeLon}`, { signal, timeoutMs: TIMEOUT_MS });
+            const zones = await nwsFetch(`${API.NWS}/zones?type=coastal&point=${probeLat},${probeLon}`, { signal, timeoutMs: TIMEOUT_MS, transport });
             const zone = (zones.features ?? []).map((feature) => feature.properties ?? {}).find((props) => OCEAN_ZONE.test(props.id ?? ''));
             return zone ? { lat: probeLat, lon: probeLon, open: /\bNM\b/i.test(zone.name ?? '') } : null;
         } catch (error) {
@@ -243,7 +251,7 @@ export async function fetchWaveForecast(lat, lon, { signal, knownGridUrl = null 
     const candidates = probes.filter(Boolean).sort((a, b) => Number(b.open) - Number(a.open)).slice(0, 3);
     for (const candidate of candidates) {
         try {
-            const point = await nwsFetch(`${API.NWS}/points/${candidate.lat},${candidate.lon}`, { signal, timeoutMs: TIMEOUT_MS });
+            const point = await nwsFetch(`${API.NWS}/points/${candidate.lat},${candidate.lon}`, { signal, timeoutMs: TIMEOUT_MS, transport });
             const gridUrl = point.properties?.forecastGridData;
             const found = gridUrl ? await read(gridUrl) : null;
             if (found) return found;
@@ -264,6 +272,21 @@ export const waveHeightAt = (periods, time) => (periods ?? []).find((period) => 
 let sstProxyAvailable = typeof document === 'undefined' ? false : null;
 
 /**
+ * The proxy's answer (functions/api/sst.js) as the app keeps it: { tempF, time }, with
+ * `daily` when `days` of history were asked for; null when it has no reading for the spot.
+ */
+export function seaSurfaceReading(data, days = null) {
+    if (!isNum(data?.tempF) || !isNum(data?.time)) return null;
+    const reading = { tempF: data.tempF, time: data.time };
+    if (days) {
+        reading.daily = (Array.isArray(data.series) ? data.series : [])
+            .filter((point) => isNum(point?.t) && isNum(point?.tempF))
+            .map((point) => ({ day: new Date(point.t).toISOString().slice(0, 10), v: point.tempF }));
+    }
+    return reading;
+}
+
+/**
  * Satellite sea-surface temperature near a point: { tempF, time }, or null when the
  * proxy is not deployed (plain static hosting) or has no reading for the spot.
  * With `days`, the reading also carries `daily`: that cell's daily values, [{ day, v }] oldest first.
@@ -275,14 +298,7 @@ export async function fetchSeaSurfaceTemp(lat, lon, { signal, days = null } = {}
         if (days) params.days = days;
         const data = await fetchJson(buildUrl(new URL(API.SST_PROXY, document.baseURI), params), { signal, timeoutMs: TIMEOUT_MS + 4000 });
         sstProxyAvailable = true;
-        if (!isNum(data?.tempF) || !isNum(data?.time)) return null;
-        const reading = { tempF: data.tempF, time: data.time };
-        if (days) {
-            reading.daily = (Array.isArray(data.series) ? data.series : [])
-                .filter((point) => isNum(point?.t) && isNum(point?.tempF))
-                .map((point) => ({ day: new Date(point.t).toISOString().slice(0, 10), v: point.tempF }));
-        }
-        return reading;
+        return seaSurfaceReading(data, days);
     } catch (error) {
         if (isAbort(error)) throw error;
         const notDeployed = (error instanceof HttpError && [404, 405].includes(error.status)) || error instanceof SyntaxError;

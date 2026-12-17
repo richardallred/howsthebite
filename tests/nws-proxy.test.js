@@ -97,6 +97,25 @@ test('observation requests in the same hour share one cached answer', async () =
     assert.equal(upstreamCalls.length, 2);
 });
 
+test('a failed write to the edge cache costs nobody their answer', async () => {
+    globalThis.caches.default.put = async () => { throw new Error('the cache is unavailable'); };
+
+    const response = await call('points/41.8781,-87.6298');
+    assert.equal(response.status, 200);
+    assert.equal(await response.text(), '{"properties":{}}');
+
+    // On Cloudflare the write is handed to waitUntil, which is not handed its failure either.
+    const handed = [];
+    const waited = await onRequestGet({
+        request: new Request('https://example.test/api/nws/points/41.8781,-87.6298'),
+        params: { path: ['points', '41.8781,-87.6298'] },
+        waitUntil: (write) => handed.push(write),
+    });
+    assert.equal(waited.status, 200);
+    assert.equal(handed.length, 1);
+    await Promise.all(handed);
+});
+
 test('answers from NWS are marked, including its 404 for a spot it does not cover', async () => {
     const ok = await call('points/41.8781,-87.6298');
     assert.equal(ok.headers.get('x-proxy'), 'nws');

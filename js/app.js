@@ -6,36 +6,32 @@
 // Every place has its own address (/fishing/<lat>,<lon>/<name>, see core/place-url.js),
 // kept in the address bar and in the browser's history.
 
-import {
-    fetchBeachForecast, fetchCoastWaterTemp, fetchCoastWaterTempHistory, fetchSeaSurfaceTemp, fetchTides, fetchWaveForecast,
-    loadStationList, nearestCoastStations, waveHeightAt,
-} from './api/coast-api.js';
-import { fetchSpeciesCounts, speciesRegionKey } from './api/species-api.js';
-import {
-    fetchDailyWaterTemps, fetchFlowNormals, fetchLevelHistory, fetchTempNormals, fetchWaterHistory, findStations,
-} from './api/usgs-api.js';
+import { waveHeightAt } from './api/coast-api.js';
+import { fetchConditions, loadHistories, loadNearbyWater, loadWaveForecast, waterTrendSource } from './api/conditions.js';
+import { speciesRegionKey } from './api/species-api.js';
 import { HttpError, isAbort } from './api/http.js';
-import { OutsideCoverageError, fetchAlerts, fetchWeather, reverseGeocode, searchPlaces } from './api/weather-api.js';
+import { OutsideCoverageError, reverseGeocode, searchPlaces } from './api/weather-api.js';
 import { APP, US_STATES } from './config.js';
 import { hazardAt, summariseAlerts } from './core/alerts.js';
 import { colourAdvice, lureConditions, lurePatterns, recommendLures } from './core/lures.js';
 import { LISTED_WATER, OWN_SENSOR, isOwnSensor } from './core/listed-places.js';
-import { lakesNear, nearbyWater, riversFromStations, saltWaterNear } from './core/nearby-water.js';
+import { nearbyWater, riversFromStations } from './core/nearby-water.js';
 import { majorPeriods, moonInfo } from './core/moon.js';
 import { coordinateName, placeHref, placeMeta, placePath, readPlaceUrl, sectionHeadings, slugify } from './core/place-url.js';
 import { SPECIES_GROUPS, bandFor, bitePhrase, estimateWaterTemp, scoreConditions } from './core/scoring.js';
 import { bestStretch, dayParts, stretchOf } from './core/day-score.js';
 import { airSeries, detectFronts, frontAt, rainAhead } from './core/fronts.js';
 import { DEFAULT_LABELS, chooseSpecies, regionalSpecies, saltSpeciesOptions, speciesOptions } from './core/species.js';
+import { flowApplies, levelStation, pickStation, temperatureStations } from './core/stations.js';
 import { sunTimes } from './core/sun.js';
 import { upcomingTides } from './core/tides.js';
 import { changeOver, classifyTrend, frontState, lastHours } from './core/trend.js';
 import { conditionsSummary } from './core/summary.js';
-import { dailyMeans, describeWaterTrend, summariseWaterTrend } from './core/water-trend.js';
-import { HOUR_MS, debounce, distanceMiles, isNum, roundCoord, timeAgo } from './core/util.js';
+import { describeWaterTrend, summariseWaterTrend } from './core/water-trend.js';
+import { HOUR_MS, debounce, isNum, roundCoord, timeAgo } from './core/util.js';
 import { compassPoint } from './core/sky.js';
 import { locateZones, targetPlan } from './core/target-zones.js';
-import { fetchLake, loadLakeList } from './api/lake-api.js';
+import { fetchLake } from './api/lake-api.js';
 import { fetchDepth } from './api/depth-api.js';
 import { chartBox, depthBox, depthOnChart, depthOnLake, depthRange } from './core/depth.js';
 import { locationKey, storage } from './storage.js';
@@ -85,59 +81,18 @@ let chartMap = null;
 // Derived data
 // ---------------------------------------------------------------------------
 
-const matchesFilter = (station) => state.waterFilter === 'all' || station.kind === state.waterFilter;
-
 /** Stations that report water temperature (the selectable list), nearest first. */
-const visibleStations = () => state.stations
-    .filter((station) => isNum(station.tempF) && matchesFilter(station))
-    .slice(0, APP.STATION_LIST_MAX);
+const visibleStations = () => temperatureStations(state.stations, state.waterFilter);
 
 const selectedStation = () => visibleStations().find((station) => station.id === state.selectedStationId) ?? null;
 
-// When the chosen place is itself a lake or a river, a station on the same kind
-// of water is preferred over a slightly nearer one on the other kind.
-const KIND_MISMATCH_PENALTY_MI = 15;
-
-function nearest(stations, origin, wantedKind) {
-    let best = null;
-    let bestCost = Infinity;
-    for (const station of stations) {
-        const cost = distanceMiles(origin.lat, origin.lon, station.lat, station.lon)
-            + (wantedKind && station.kind !== wantedKind ? KIND_MISMATCH_PENALTY_MI : 0);
-        if (cost < bestCost) [best, bestCost] = [station, cost];
-    }
-    return best;
-}
-
 /** The user's saved choice for this location if it is still reporting, otherwise the best nearby station. */
-function pickStation(location) {
-    const candidates = visibleStations();
-    const preferred = storage.getPreferredStation(location);
-    return candidates.find((station) => station.id === preferred) ?? nearest(candidates, location, location.kind);
-}
+const bestStation = (location) => pickStation(state.stations, location, {
+    filter: state.waterFilter, preferredId: storage.getPreferredStation(location),
+});
 
-/**
- * Where water level and flow come from. For a place that is itself a lake or a
- * river, a gauge on that kind of water close to the place wins (a lake's own
- * elevation gauge often has no thermometer, so it is never the selected
- * station). Otherwise the selected temperature station when it has a gauge,
- * or the gauge closest to it.
- */
-const SAME_WATER_MAX_MI = 25;
-
-function levelStation() {
-    const selected = selectedStation();
-    const location = state.location;
-    if (!location) return null;
-    const gauges = state.stations.filter((station) => station.level && matchesFilter(station));
-
-    if (location.kind && selected?.kind !== location.kind) {
-        const onSameKind = nearest(gauges.filter((station) => station.kind === location.kind), location);
-        if (onSameKind && onSameKind.distanceMi <= SAME_WATER_MAX_MI) return onSameKind;
-    }
-    if (selected?.level) return selected;
-    return nearest(gauges, selected ?? location, selected?.kind ?? location.kind);
-}
+/** Where water level and flow come from: the selected station's own gauge, or one near it (core/stations.js). */
+const gaugeInUse = () => (state.location ? levelStation(state.stations, state.location, selectedStation(), state.waterFilter) : null);
 
 /** Observed series up to "now" (the hourly feed also contains forecast hours). */
 function observed(series, now, currentValue) {
@@ -182,10 +137,8 @@ function speciesChoice() {
 }
 
 /** Flow counts toward the score only on moving water whose gauge has a long enough record. */
-const flowApplies = (gauge) => Boolean(gauge?.flow) && gauge.kind === 'river' && state.location?.kind !== 'lake';
-
 function flowInput(gauge) {
-    if (!flowApplies(gauge)) return null;
+    if (!flowApplies(gauge, state.location)) return null;
     const normals = state.flowNormals;
     if (normals?.stationId !== gauge.id || !normals.percentiles) return null;
     return { cfs: gauge.flow.cfs, percentiles: normals.percentiles };
@@ -326,7 +279,7 @@ function derive() {
     const waterTempF = seaTemp?.tempF ?? station?.tempF ?? estimate();
     const waterMeasured = Boolean(seaTemp ?? station);
 
-    const gauge = salt ? null : levelStation();
+    const gauge = salt ? null : gaugeInUse();
     const alerts = summariseAlerts(state.alerts, clock);
     const surf = mode === 'surf' ? surfNow(clock) : null;
     if (mode === 'surf' && state.coast?.beach?.rip === 'high') {
@@ -2166,105 +2119,19 @@ function describeUsgsError(error) {
     return 'USGS water data is unavailable right now.';
 }
 
-async function loadWater(location, signal) {
-    const stations = await findStations(location.lat, location.lon, { signal });
-    return { stations };
-}
-
 /**
- * 48-hour temperature and level series for the current stations. A series that
- * fails to load is left empty (its chart says so); only cancellation propagates.
- */
-async function loadHistories(signal) {
-    const orEmpty = (error) => {
-        if (isAbort(error)) throw error;
-        return [];
-    };
-    const station = selectedStation();
-    const gauge = levelStation();
-    const [waterHistory, levelHistory, flowNormals] = await Promise.all([
-        station ? fetchWaterHistory(station, { signal }).catch(orEmpty) : [],
-        gauge ? fetchLevelHistory(gauge, { signal }).catch(orEmpty) : [],
-        loadFlowNormals(gauge, signal),
-    ]);
-    if (signal.aborted) throw new DOMException('Superseded', 'AbortError');
-    state.waterHistory = waterHistory;
-    state.levelHistory = levelHistory;
-    state.flowNormals = flowNormals;
-}
-
-/** Today's date as the gauge's own calendar has it: 'MM-DD'. */
-function monthDay() {
-    const options = { year: 'numeric', month: '2-digit', day: '2-digit' };
-    try {
-        return new Intl.DateTimeFormat('en-CA', { ...options, timeZone: state.weather?.timezone }).format(Date.now()).slice(5);
-    } catch {
-        return new Intl.DateTimeFormat('en-CA', options).format(Date.now()).slice(5);
-    }
-}
-
-/**
- * Normal flow for today's date at the river gauge in use. Optional: without it
- * the flow factor is simply left out of the score. Reused while the gauge and
- * the date stay the same, since the answer cannot change.
- */
-async function loadFlowNormals(gauge, signal) {
-    if (!flowApplies(gauge)) return null;
-    const today = monthDay();
-    const known = state.flowNormals;
-    if (known?.percentiles && known.stationId === gauge.id && known.monthDay === today) return known;
-    try {
-        return { stationId: gauge.id, monthDay: today, percentiles: await fetchFlowNormals(gauge.id, today, { signal }) };
-    } catch (error) {
-        if (isAbort(error)) throw error;
-        return null;
-    }
-}
-
-/**
- * Where the last few weeks of water temperature come from for what is on screen: the
- * selected USGS sensor's daily means (and its normals for the date), the tide station
- * whose thermometer gives the reading, or the satellite cell off the coast. Null when
- * the water temperature is an estimate from air temperature, which has no useful history.
- * `key` changes with the source and the date, so a day-old trend is fetched again.
+ * Where the last few weeks of water temperature come from for what is on screen (see
+ * waterTrendSource in api/conditions.js), or null when there is no useful history.
  */
 function trendSource() {
     if (!state.location) return null;
-    const { lat, lon } = state.location;
-    const today = monthDay();
-    const days = APP.WATER_TREND_DAYS;
-    if (modeChoice().mode === 'fresh') {
-        const station = selectedStation();
-        if (!station) return null;
-        return {
-            key: `usgs:${station.id}:${today}`,
-            source: 'sensor',
-            load: async (signal) => {
-                const [daily, normal] = await Promise.all([
-                    fetchDailyWaterTemps(station, { signal, days }),
-                    fetchTempNormals(station.id, today, { signal }).catch((error) => {
-                        if (isAbort(error)) throw error;
-                        return null; // normals are a bonus
-                    }),
-                ]);
-                return { daily, normal };
-            },
-        };
-    }
-    const reading = state.coast?.waterTemp;
-    if (reading?.kind === 'station') {
-        return {
-            key: `coops:${reading.stationId}:${today}`,
-            source: 'tide-station',
-            load: async (signal) => ({ daily: dailyMeans(await fetchCoastWaterTempHistory(reading.stationId, { signal, days })), normal: null }),
-        };
-    }
-    if (!state.coast?.tidal) return null;
-    return {
-        key: `sst:${lat},${lon}:${today}`,
-        source: 'satellite',
-        load: async (signal) => ({ daily: (await fetchSeaSurfaceTemp(lat, lon, { signal, days }))?.daily ?? [], normal: null }),
-    };
+    return waterTrendSource({
+        location: state.location,
+        mode: modeChoice().mode,
+        station: selectedStation(),
+        coast: state.coast,
+        timezone: state.weather?.timezone,
+    });
 }
 
 /** The water-temperature trend for what is on screen, once it has loaded. */
@@ -2306,64 +2173,6 @@ async function loadWaterTrend() {
     saveSnapshot();
 }
 
-const COAST_TEMP_MAX_MI = 30;
-
-/**
- * Tides, water temperature and the beach forecast for a location, or { tidal: false }
- * away from tidal water. Every part is optional; whatever fails is simply left out.
- */
-async function loadCoast(location, signal) {
-    const { lat, lon } = location;
-    const stations = await nearestCoastStations(lat, lon, { signal, tempWithinMi: COAST_TEMP_MAX_MI });
-    if (!stations.tide.length) return { tidal: false };
-
-    const quiet = (promise, fallback = null) => promise.catch((error) => {
-        if (isAbort(error)) throw error;
-        return fallback;
-    });
-    const hint = storage.getCoastHint(location);
-    const tidesFrom = async () => {
-        for (const station of stations.tide) {
-            const tides = await quiet(fetchTides(station.id, { signal }), []);
-            if (tides.length >= 2) return { tideStation: station, tides };
-        }
-        return { tideStation: stations.tide[0], tides: [] };
-    };
-    const temperatureFrom = async () => {
-        for (const station of stations.temp) {
-            const reading = await fetchCoastWaterTemp(station.id, { signal });
-            if (reading) {
-                return {
-                    ...reading,
-                    kind: 'station',
-                    stationId: station.id,
-                    source: `NOAA station ${prettyStation(station.name)}, ${station.distanceMi.toFixed(1)} mi away, read ${timeAgo(reading.time)}`,
-                };
-            }
-        }
-        return null;
-    };
-    // `undefined` = the beach service did not answer; fall back on what was learned last time.
-    const [tideInfo, measured, beach] = await Promise.all([
-        tidesFrom(), temperatureFrom(), quiet(fetchBeachForecast(lat, lon, { signal }), undefined),
-    ]);
-    if (signal.aborted) throw new DOMException('Superseded', 'AbortError');
-
-    let waterTemp = measured;
-    if (!waterTemp && isNum(beach?.waterTempF)) waterTemp = { tempF: beach.waterTempF, time: Date.now(), kind: 'beach', source: `NWS forecast for ${beachName(beach)}` };
-    if (!waterTemp) {
-        const satellite = await quiet(fetchSeaSurfaceTemp(lat, lon, { signal }));
-        if (satellite) waterTemp = { ...satellite, kind: 'satellite', source: `satellite estimate from ${timeAgo(satellite.time)}` };
-    }
-
-    const surf = beach === undefined ? Boolean(hint?.surf) : beach !== null;
-    if (beach !== undefined) storage.setCoastHint(location, { surf, gridUrl: hint?.gridUrl ?? null });
-    return { tidal: true, surf, ...tideInfo, waterTemp, beach: beach ?? null, waves: null };
-}
-
-const prettyStation = (name) => name.replace(/\b([A-Z])([A-Z']+)\b/g, (_, first, rest) => first + rest.toLowerCase());
-const beachName = (beach) => (/^n\/?a$/i.test(beach.beach) ? 'the local beaches' : beach.beach);
-
 let wavesFor = null;
 
 /**
@@ -2376,11 +2185,10 @@ async function loadWaves() {
     if (!coast?.surf || coast.waves || wavesFor === location || modeChoice().mode !== 'surf') return;
     wavesFor = location;
     try {
-        const hint = storage.getCoastHint(location);
-        const waves = await fetchWaveForecast(location.lat, location.lon, { knownGridUrl: hint?.gridUrl ?? null });
+        const { waves, hint } = await loadWaveForecast(location, { hint: storage.getCoastHint(location) });
         if (state.location !== location || state.coast !== coast) return;
-        coast.waves = waves ?? { gridUrl: null, periods: [] };
-        if (waves) storage.setCoastHint(location, { surf: true, gridUrl: waves.gridUrl });
+        coast.waves = waves;
+        if (hint) storage.setCoastHint(location, hint);
         render();
         saveSnapshot();
     } catch { /* optional: the surf factor is simply left out */ } finally {
@@ -2388,32 +2196,21 @@ async function loadWaves() {
     }
 }
 
-/**
- * Find out which sport fish are recorded around the location, unless that is already
- * known. Optional: on failure the choices fall back to a latitude-based assumption.
- */
-/**
- * A town (or "my location") is a general area: offer the lakes and salt water around it
- * (its rivers come from the gauges), so a tap gives the score and gauges for that water.
- * Both lists are bundled with the site; either can be missing without harm.
- */
-async function loadNearbyWater(location) {
-    if (location.kind) return;
-    const [lakes, tides] = await Promise.allSettled([loadLakeList(), loadStationList()]);
-    if (state.location !== location) return;
-    if (lakes.status === 'fulfilled') state.nearbyLakes = lakesNear(lakes.value, location.lat, location.lon);
-    if (tides.status === 'fulfilled') state.nearbySalt = saltWaterNear(tides.value, location.lat, location.lon);
+/** Offer the lakes and salt water around a town, for a more specific score (see loadNearbyWater). */
+async function showNearbyWater(location) {
+    const nearby = await loadNearbyWater(location);
+    if (!nearby || state.location !== location) return;
+    if (nearby.lakes) state.nearbyLakes = nearby.lakes;
+    if (nearby.salt) state.nearbySalt = nearby.salt;
     renderNearbyWater();
 }
 
-async function loadSpeciesCounts(location, signal) {
-    if (speciesCounts()) return;
-    const key = speciesRegionKey(location.lat, location.lon);
-    const counts = await fetchSpeciesCounts(location.lat, location.lon, { signal });
-    storage.setSpeciesCounts(key, counts);
-    if (state.location === location) state.speciesCounts = { key, counts };
-}
-
+/**
+ * Load the place's conditions (api/conditions.js) and draw them: from the site's one
+ * answer for the place where it has one, gathered here otherwise. Everything arrives
+ * together, the 48-hour histories included, so the score does not jump when the trends
+ * turn up a moment later.
+ */
 async function load() {
     const location = state.location;
     if (!location) return;
@@ -2426,20 +2223,32 @@ async function load() {
 
     state.loading = true;
     renderUpdatedAt();
-    loadNearbyWater(location); // from bundled lists, but never waited for
+    showNearbyWater(location); // from bundled lists, but never waited for
 
-    const [weatherResult, waterResult, alertsResult] = await Promise.allSettled([
-        fetchWeather(location.lat, location.lon, { signal }),
-        loadWater(location, signal),
-        fetchAlerts(location.lat, location.lon, { signal }),
-        loadSpeciesCounts(location, signal),
-        loadCoast(location, signal).then((coast) => {
-            if (state.location === location && !signal.aborted) state.coast = coast;
-        }),
-    ]);
-    if (signal.aborted) return; // a newer load() owns the screen now
+    const filterAsked = state.waterFilter;
+    let loaded;
+    try {
+        loaded = await fetchConditions(location, {
+            signal,
+            waterFilter: filterAsked,
+            preferredStationId: storage.getPreferredStation(location),
+            known: { species: Boolean(speciesCounts()), coastHint: storage.getCoastHint(location), flowNormals: state.flowNormals },
+        });
+    } catch (error) {
+        if (isAbort(error)) return; // a newer load() owns the screen now
+        throw error;
+    }
+    if (signal.aborted) return; // and here, should it have taken over as this one's answer arrived
 
-    if (weatherResult.status === 'rejected') {
+    // What was learned about the fish and the coast stands even when the weather failed.
+    if (loaded.speciesCounts) {
+        storage.setSpeciesCounts(loaded.speciesCounts.key, loaded.speciesCounts.counts);
+        state.speciesCounts = loaded.speciesCounts;
+    }
+    if (loaded.coastHint) storage.setCoastHint(location, loaded.coastHint);
+    if (loaded.coast) state.coast = loaded.coast;
+
+    if (!loaded.weather) {
         loadController = null;
         state.loading = false;
         state.loadFailed = true;
@@ -2447,7 +2256,7 @@ async function load() {
         const stale = state.weather ? ` Showing conditions from ${timeAgo(state.weather.fetchedAt)}.` : '';
         let problem = "Couldn't load the weather.";
         if (offline) problem = "You're offline.";
-        else if (weatherResult.reason instanceof OutsideCoverageError) {
+        else if (loaded.error instanceof OutsideCoverageError) {
             problem = 'Weather comes from the US National Weather Service, which has no data for this spot. Try a place in the United States.';
             setIndexable(false);
         }
@@ -2456,26 +2265,15 @@ async function load() {
         return;
     }
 
-    state.weather = weatherResult.value;
+    state.weather = loaded.weather;
     state.loadFailed = false;
-    state.alerts = alertsResult.status === 'fulfilled' ? alertsResult.value : []; // alerts are a bonus, never a blocker
-    if (waterResult.status === 'fulfilled') {
-        state.stations = waterResult.value.stations;
-        state.stationsError = null;
-    } else {
-        state.stations = [];
-        state.stationsError = describeUsgsError(waterResult.reason);
-    }
-
-    state.selectedStationId = pickStation(location)?.id ?? null;
-
-    // Fetch the histories before the first paint so the score does not jump
-    // when the trends arrive a moment later.
-    try {
-        await loadHistories(signal);
-    } catch {
-        return; // superseded by a newer load()
-    }
+    state.alerts = loaded.alerts;
+    state.stations = loaded.stations;
+    state.stationsError = loaded.stationsError ? describeUsgsError(loaded.stationsError) : null;
+    state.selectedStationId = loaded.selectedStationId;
+    state.waterHistory = loaded.waterHistory;
+    state.levelHistory = loaded.levelHistory;
+    state.flowNormals = loaded.flowNormals;
 
     loadController = null;
     state.loading = false;
@@ -2485,6 +2283,12 @@ async function load() {
     loadWaves();
     loadWaterTrend();
     loadLake();
+
+    // A station or a filter chosen while this was loading is not in the answer: go and get its
+    // histories. A new filter can keep the thermometer and still change the gauge.
+    const wanted = bestStation(location)?.id ?? null;
+    const refiltered = state.waterFilter !== filterAsked;
+    if (wanted !== state.selectedStationId || refiltered) selectStation(wanted, { remember: false, force: refiltered });
 }
 
 function saveSnapshot() {
@@ -2514,7 +2318,7 @@ function restoreSnapshot() {
     state.waterTrend = Array.isArray(snapshot.waterTrend?.daily) ? snapshot.waterTrend : null;
     state.alerts = Array.isArray(snapshot.alerts) ? snapshot.alerts : [];
     state.coast = snapshot.coast ?? null;
-    state.selectedStationId = pickStation(state.location)?.id ?? null;
+    state.selectedStationId = bestStation(state.location)?.id ?? null;
     if (state.selectedStationId !== snapshot.selectedStationId) {
         state.waterHistory = [];
         state.levelHistory = [];
@@ -2578,7 +2382,14 @@ async function selectStation(stationId, { remember = true, force = false } = {})
     render();
 
     try {
-        await loadHistories(controller.signal);
+        Object.assign(state, await loadHistories({
+            location: state.location,
+            stations: state.stations,
+            selectedStationId: stationId,
+            waterFilter: state.waterFilter,
+            timezone: state.weather?.timezone,
+            known: state.flowNormals,
+        }, { signal: controller.signal }));
     } catch {
         return; // superseded by another selection or a full reload
     }
@@ -2617,7 +2428,7 @@ function setWaterFilter(filter) {
     storage.setWaterFilter(filter);
     // Keep the current station if it survives the filter, otherwise take the best match.
     // Histories are reloaded either way because the level gauge can change with the filter.
-    const next = selectedStation() ?? pickStation(state.location);
+    const next = selectedStation() ?? bestStation(state.location);
     selectStation(next?.id ?? null, { remember: false, force: true });
 }
 
@@ -2819,6 +2630,9 @@ function initSearch() {
 
     form.addEventListener('submit', async (event) => {
         event.preventDefault();
+        // Enter decides. The search the typing had waiting would otherwise start a moment
+        // later and cancel the one below, and on a slow connection nothing would be picked.
+        searchSoon.cancel();
         const query = input.value.trim();
         if (!query && activeIndex >= 0 && results[activeIndex]) { // a recent place, picked with the arrow keys
             choose(results[activeIndex]);
