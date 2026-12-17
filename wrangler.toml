@@ -9,3 +9,11 @@
 name = "howsthebite"
 pages_build_output_dir = "dist"
 compatibility_date = "2026-11-01"
+
+# /api/conditions (functions/api/conditions.js) gathers a place's conditions on the server, so
+# the page makes one request in place of a couple of dozen. It has to read a few megabytes of
+# JSON for each answer, which is more processor time than the free plan allows a request:
+# "on" is for a Cloudflare account on the Workers Paid plan. With any other value, or none,
+# the address answers 404 and the page gathers the conditions itself, as it does on any host.
+[vars]
+CONDITIONS_ENDPOINT = "on"

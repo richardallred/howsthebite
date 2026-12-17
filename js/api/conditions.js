@@ -6,17 +6,24 @@
 // already knows goes in as arguments and what was learned comes back as plain data, in the
 // shape the app keeps as its snapshot (storage.js). The services are reached through
 // `sources`, which defaults to the fetchers in this folder; the tests pass stand-ins.
+//
+// The same loader runs in two places. In the browser, loadConditions gathers a place for
+// one angler. On the server (functions/api/conditions.js), sharedConditions gathers it once
+// for everyone looking at that place. fetchConditions is what the page calls: it takes the
+// server's answer where the site has one and makes it this angler's, and otherwise gathers
+// the conditions here.
 
-import { APP } from '../config.js';
+import { API, APP } from '../config.js';
 import { lakesNear, saltWaterNear } from '../core/nearby-water.js';
-import { flowApplies, levelStation, pickStation, temperatureStations } from '../core/stations.js';
+import { flowApplies, inUse, pickStation } from '../core/stations.js';
 import { isNum, timeAgo } from '../core/util.js';
 import { dailyMeans } from '../core/water-trend.js';
 import {
     fetchBeachForecast, fetchCoastWaterTemp, fetchCoastWaterTempHistory, fetchSeaSurfaceTemp, fetchTides, fetchWaveForecast,
     loadStationList, nearestCoastStations,
 } from './coast-api.js';
-import { isAbort } from './http.js';
+import { fetchSharedConditions } from './conditions-api.js';
+import { HttpError, isAbort } from './http.js';
 import { loadLakeList } from './lake-api.js';
 import { fetchSpeciesCounts, speciesRegionKey } from './species-api.js';
 import {
@@ -30,7 +37,29 @@ const LIVE = {
     nearestCoastStations, fetchTides, fetchCoastWaterTemp, fetchCoastWaterTempHistory, fetchBeachForecast, fetchSeaSurfaceTemp, fetchWaveForecast,
     fetchSpeciesCounts,
     loadLakeList, loadStationList,
+    fetchSharedConditions,
 };
+
+// The fetchers that go out to a service. The rest read lists that ship with the site, or ask
+// the site itself, by the page's address.
+const REMOTE = [
+    'fetchWeather', 'fetchAlerts',
+    'findStations', 'fetchWaterHistory', 'fetchLevelHistory', 'fetchFlowNormals', 'fetchDailyWaterTemps', 'fetchTempNormals',
+    'fetchTides', 'fetchCoastWaterTemp', 'fetchCoastWaterTempHistory', 'fetchBeachForecast', 'fetchWaveForecast',
+    'fetchSpeciesCounts',
+];
+
+/**
+ * The fetchers as a server uses them: each sends its requests with `transport` in place of
+ * fetch() (see http.js). A server has no page address, so it must also say, in `replace`, how
+ * it does what the page does by one: `nearestCoastStations` (from the bundled station list)
+ * and `fetchSeaSurfaceTemp` (from the site's proxy).
+ */
+export function sourcesVia(transport, replace = {}) {
+    // Every fetcher takes its options last.
+    const sent = (fetcher) => (...args) => fetcher(...args.slice(0, -1), { ...args.at(-1), transport });
+    return { ...LIVE, ...Object.fromEntries(REMOTE.map((name) => [name, sent(LIVE[name])])), ...replace };
+}
 
 const superseded = () => new DOMException('Superseded', 'AbortError');
 
@@ -109,6 +138,66 @@ export async function loadConditions(location, { signal, waterFilter = 'all', pr
 }
 
 /**
+ * A place's conditions for the page: the answer the site shares for the place where it has
+ * one (a single request), made this angler's; otherwise gathered here by loadConditions.
+ * Same options, same answer either way.
+ */
+export async function fetchConditions(location, options = {}) {
+    const { signal, sources = LIVE } = options;
+    const shared = await sources.fetchSharedConditions(location, { signal });
+    return shared ? personal(shared, location, options) : loadConditions(location, options);
+}
+
+/**
+ * A place's conditions as a server works them out, once for everyone looking at the place:
+ * no filter, nobody's saved station, nothing taken as known. Plain data that goes through
+ * JSON unchanged. Null without the weather: there is then nothing worth sharing, and each
+ * browser is better placed to say why.
+ *
+ * @returns {Promise<null | object>}  as loadConditions answers, without `error`, and with
+ *     `stationsError` reduced to `{ status }`: the HTTP status is all the page goes by
+ */
+export async function sharedConditions(location, { signal, sources = LIVE } = {}) {
+    const { error, stationsError, ...conditions } = await loadConditions(location, { signal, sources });
+    if (!conditions.weather) return null;
+    const shared = { ...conditions, stationsError: stationsError ? { status: stationsError.status ?? null } : null };
+    // "Nothing new to say" is an absent key on the far side of JSON, so it is one here too.
+    return Object.fromEntries(Object.entries(shared).filter(([, value]) => value !== undefined));
+}
+
+/** The shared answer as loadConditions would have given it to this angler. */
+async function personal(shared, location, { signal, waterFilter = 'all', preferredStationId = null, known = {}, sources = LIVE }) {
+    const conditions = {
+        ...shared,
+        error: null,
+        stationsError: shared.stationsError ? new HttpError(shared.stationsError.status ?? 0, API.CONDITIONS) : null,
+    };
+    if (known.species) delete conditions.speciesCounts;
+
+    // The server knows nothing of earlier visits (see loadCoast's `hint`). Where it learned
+    // about the beach, the wave forecast's cell this browser found is kept beside it; where the
+    // beach service did not answer it, surf fishing stays as this browser last knew it.
+    if (shared.coast?.tidal) {
+        if (shared.coastHint) conditions.coastHint = { ...shared.coastHint, gridUrl: known.coastHint?.gridUrl ?? null };
+        else conditions.coast = { ...shared.coast, surf: Boolean(known.coastHint?.surf) };
+    }
+
+    // The server picked a station for nobody in particular. A saved station or a filter can
+    // mean another thermometer or gauge, and then the histories are fetched for those.
+    const stations = shared.stations ?? [];
+    const mine = pickStation(stations, location, { filter: waterFilter, preferredId: preferredStationId })?.id ?? null;
+    const [theirs, ours] = [inUse(stations, location, shared.selectedStationId), inUse(stations, location, mine, waterFilter)];
+    if (theirs.station?.id !== ours.station?.id || theirs.gauge?.id !== ours.gauge?.id) {
+        Object.assign(conditions, await loadHistories(
+            { location, stations, selectedStationId: mine, waterFilter, timezone: shared.weather.timezone, known: known.flowNormals ?? shared.flowNormals },
+            { signal, sources },
+        ));
+    }
+    conditions.selectedStationId = mine;
+    return conditions;
+}
+
+/**
  * 48-hour temperature and level series for the station in use and its gauge, and what the
  * gauge's flow normally is today. A series that fails to load is left empty (its chart
  * says so); only cancellation rejects.
@@ -129,8 +218,7 @@ export async function loadHistories(
         if (isAbort(error)) throw error;
         return [];
     };
-    const station = temperatureStations(stations, waterFilter).find((entry) => entry.id === selectedStationId) ?? null;
-    const gauge = levelStation(stations, location, station, waterFilter);
+    const { station, gauge } = inUse(stations, location, selectedStationId, waterFilter);
     const [waterHistory, levelHistory, flowNormals] = await Promise.all([
         station ? sources.fetchWaterHistory(station, { signal }).catch(orEmpty) : [],
         gauge ? sources.fetchLevelHistory(gauge, { signal }).catch(orEmpty) : [],

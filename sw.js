@@ -90,6 +90,7 @@ const SHELL = [
     'data/coops-stations.json',
     'data/lakes.json',
     'js/api/coast-api.js',
+    'js/api/conditions-api.js',
     'js/api/conditions.js',
     'js/api/depth-api.js',
     'js/api/http.js',
@@ -150,7 +151,7 @@ self.addEventListener('fetch', (event) => {
     if (request.method !== 'GET') return;
     const url = new URL(request.url);
     if (url.origin !== self.location.origin) return; // APIs and map tiles go straight to the network
-    if (/\/api\/(usgs\/|nws\/|sst$|lake$|depth$)/.test(url.pathname)) return; // so do the same-origin data proxies: never cache live data here
+    if (/\/api\/(usgs\/|nws\/|sst$|lake$|depth$|conditions$)/.test(url.pathname)) return; // so do the same-origin data proxies: never cache live data here
 
     event.respondWith((async () => {
         const cache = await caches.open(CACHE);

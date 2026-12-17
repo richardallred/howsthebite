@@ -641,3 +641,102 @@ function chartResponse(url) {
     });
     return { type: 'FeatureCollection', features: [across(0, 0.75), across(1.8, 0.5), across(3.6, 0.25)] };
 }
+
+// ---------------------------------------------------------------------------
+// The services by address
+// ---------------------------------------------------------------------------
+//
+// One table of "this address gets that answer", for the browser mocks (fixtures.js) and
+// for code that runs outside the browser: the server's side of the site, which reaches
+// the same services with fetch() of its own.
+//
+// A scenario is { weather, stations, alerts, species, coast }, each as described above.
+
+/** What api.weather.gov answers: { status, body }, or null for an address the app has no business asking. */
+export function nwsAnswer(url, scenario) {
+    const ok = (body) => ({ status: 200, body });
+    const path = url.pathname;
+    if (path.startsWith('/points/')) {
+        if ({ ...scenario.weather }.outsideCoverage) return { status: 404, body: { title: 'Data Unavailable For Requested Point' } };
+        return ok(pointResponse(scenario.weather));
+    }
+    if (path.endsWith('/forecast')) return ok(forecastResponse(scenario.weather));
+    if (path.endsWith('/forecast/hourly')) return ok(hourlyForecastResponse(scenario.weather));
+    if (path.endsWith('/stations')) return ok(stationsResponse(scenario.weather));
+    if (path.endsWith('/observations')) return ok(observationsResponse(url, scenario.weather));
+    if (path === '/alerts/active') return ok(alertsResponse(scenario.alerts ?? []));
+    if (path === '/zones') return ok(marineZonesResponse());
+    if (/^\/gridpoints\/[A-Z]+\/\d+,\d+$/.test(path)) return ok(waveGridResponse(scenario.coast));
+    return null;
+}
+
+/** The USGS collection (or statistic) an address asks for, at USGS itself or at the site's proxy. */
+export const usgsCollection = (url) => /(?:\/([a-z-]+)\/items|\/(observationNormals))$/.exec(url.pathname)?.slice(1).find(Boolean) ?? null;
+
+/** What USGS answers for a collection, or null for one the app has no business asking. */
+export function usgsAnswer(collection, url, stations) {
+    if (collection === 'latest-continuous') return latestContinuousResponse(url, stations);
+    if (collection === 'monitoring-locations') return monitoringLocationsResponse(url, stations);
+    if (collection === 'continuous') return continuousResponse(url, stations);
+    if (collection === 'daily') return dailyResponse(url, stations);
+    if (collection === 'observationNormals') {
+        const temperature = url.searchParams.get('parameter_code') === '00010';
+        return (temperature ? tempNormalsResponse : flowNormalsResponse)(url, stations);
+    }
+    return null;
+}
+
+const SERVICE_AT = {
+    'api.weather.gov': 'nws',
+    'api.waterdata.usgs.gov': 'usgs',
+    'api.gbif.org': 'gbif',
+    'api.tidesandcurrents.noaa.gov': 'coops',
+    'mapservices.weather.noaa.gov': 'beach',
+    'coastwatch.pfeg.noaa.gov': 'erddap',
+};
+
+/**
+ * fetch() as the services would answer it, for code that runs outside the browser.
+ * `failures` is service -> HTTP status, or 'network' for a request that cannot connect;
+ * `record(service, url, init)` hears of every request. An address nothing answers
+ * rejects, after `stray(url)` has heard of it.
+ */
+export function standInFetch(scenario, { failures = {}, record = () => {}, stray = () => {} } = {}) {
+    const nothingAt = (url) => {
+        stray(url.href);
+        return new TypeError(`No stand-in for ${url.href}`);
+    };
+    return async (input, init = {}) => {
+        const url = new URL(String(input?.url ?? input));
+        const service = SERVICE_AT[url.hostname];
+        if (!service) throw nothingAt(url);
+        record(service, url.href, init);
+        const reply = (status, body) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+        const failure = failures[service];
+        if (failure === 'network') throw new TypeError('fetch failed');
+        if (failure) return reply(failure, { error: { code: failure === 429 ? 'OVER_RATE_LIMIT' : 'ERROR' } });
+
+        if (service === 'nws') {
+            const answer = nwsAnswer(url, scenario);
+            if (!answer) throw nothingAt(url);
+            return reply(answer.status, answer.body);
+        }
+        if (service === 'usgs') {
+            const answer = usgsAnswer(usgsCollection(url), url, scenario.stations ?? DEFAULT_STATIONS);
+            if (!answer) throw nothingAt(url);
+            return reply(200, answer);
+        }
+        if (service === 'gbif') return reply(200, gbifResponse(scenario.species ?? DEFAULT_SPECIES));
+        if (service === 'coops') return reply(200, coopsResponse(url, scenario.coast));
+        if (service === 'beach') return reply(200, beachResponse(scenario.coast));
+        return reply(200, erddapResponse(scenario.coast));
+    };
+}
+
+/** NOAA CoastWatch's sea-surface-temperature table, which only the site's own proxy reads: one cell of water, in °C. */
+export function erddapResponse(overrides) {
+    const { satelliteTempF } = coastOf(overrides);
+    const celsius = satelliteTempF === null ? null : Number((((satelliteTempF - 32) * 5) / 9).toFixed(3));
+    return { table: { columnNames: ['time', 'latitude', 'longitude', 'analysed_sst'], rows: [[new Date(NOW - 30 * HOUR).toISOString(), 29.3, -94.75, celsius]] } };
+}

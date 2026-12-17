@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { flowApplies, levelStation, pickStation, temperatureStations } from '../js/core/stations.js';
+import { flowApplies, inUse, levelStation, pickStation, temperatureStations } from '../js/core/stations.js';
 
 // Everything sits on one meridian, north of the place, so distances are easy to check by
 // hand: a degree of latitude is 69 miles.
@@ -90,4 +90,19 @@ test('flow counts on a river gauge with a flow reading, except where the place i
     assert.equal(flowApplies(gauge('dam', 0.03, { kind: 'lake', flow: { cfs: 900 } }), TOWN), false);
     assert.equal(flowApplies(gauge('no-flow', 0.03), TOWN), false);
     assert.equal(flowApplies(null, TOWN), false);
+});
+
+test('a choice of station and filter comes down to a thermometer and a gauge in use', () => {
+    const river = thermometer('river', 0.03, { level: { type: 'gage', valueFt: 3 } });
+    const lake = thermometer('lake', 0.15, { kind: 'lake' });
+    const stations = [river, lake, gauge('lake-gauge', 0.3, { kind: 'lake' })];
+    const ids = (use) => [use.station?.id ?? null, use.gauge?.id ?? null];
+
+    assert.deepEqual(ids(inUse(stations, TOWN, 'river')), ['river', 'river']);
+    // The lake's thermometer has no gauge of its own. The lake gauge is 10 miles from it and
+    // the river's 8, but a gauge on the other kind of water counts as 15 miles further off.
+    assert.deepEqual(ids(inUse(stations, TOWN, 'lake')), ['lake', 'lake-gauge']);
+    // A station the filter hides is not in use, whatever was chosen.
+    assert.deepEqual(ids(inUse(stations, TOWN, 'river', 'lake')), [null, 'lake-gauge']);
+    assert.deepEqual(ids(inUse(stations, TOWN, null)), [null, 'river']);
 });

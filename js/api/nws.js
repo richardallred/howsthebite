@@ -32,8 +32,8 @@ const fromProxy = (error) => error instanceof HttpError && error.headers?.get('x
  * GET JSON from an api.weather.gov URL. Rejects as fetchJson does: HttpError for an HTTP
  * error status, AbortError when cancelled, TimeoutError when too slow.
  */
-export async function nwsFetch(url, { signal, timeoutMs } = {}) {
-    const options = { signal, timeoutMs, headers: HEADERS };
+export async function nwsFetch(url, { signal, timeoutMs, transport } = {}) {
+    const options = { signal, timeoutMs, headers: HEADERS, transport };
     if (route === 'proxy') return fetchJson(proxied(url), options);
     try {
         return await fetchJson(url, options);

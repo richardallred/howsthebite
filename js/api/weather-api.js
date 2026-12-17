@@ -37,8 +37,8 @@ export class OutsideCoverageError extends Error {
 }
 
 /** NWS occasionally answers 5xx for a moment; one quick retry clears most of those. */
-async function nwsJson(url, { signal, timeoutMs } = {}) {
-    const options = { signal, timeoutMs };
+async function nwsJson(url, { signal, timeoutMs, transport } = {}) {
+    const options = { signal, timeoutMs, transport };
     try {
         return await nwsFetch(url, options);
     } catch (error) {
@@ -54,28 +54,33 @@ async function nwsJson(url, { signal, timeoutMs } = {}) {
 // weather load and the "use my location" place-name lookup.
 const pointRequests = new Map();
 
-function getPoint(lat, lon, signal) {
+function getPoint(lat, lon, { signal, transport } = {}) {
     const key = `${lat.toFixed(4)},${lon.toFixed(4)}`;
+    const lookup = () => nwsJson(`${API.NWS}/points/${key}`, { signal, transport })
+        .then((data) => {
+            const props = data?.properties;
+            if (!props?.forecast || !props?.observationStations) throw new Error('NWS point lookup was missing data');
+            const place = props.relativeLocation?.properties;
+            return {
+                forecastUrl: props.forecast,
+                hourlyUrl: props.forecastHourly ?? `${props.forecast}/hourly`,
+                stationsUrl: props.observationStations,
+                timezone: props.timeZone,
+                place: place?.city ? [place.city, US_STATES[place.state] ?? place.state].filter(Boolean).join(', ') : null,
+            };
+        })
+        .catch((error) => {
+            if (error instanceof HttpError && error.status === 404) throw new OutsideCoverageError();
+            throw error;
+        });
+    // A transport means a server, where this module outlives the request: there one visitor's
+    // lookup must not be handed to another, who would wait on a request that is not theirs.
+    if (transport) return lookup();
     if (!pointRequests.has(key)) {
-        const request = nwsJson(`${API.NWS}/points/${key}`, { signal })
-            .then((data) => {
-                const props = data?.properties;
-                if (!props?.forecast || !props?.observationStations) throw new Error('NWS point lookup was missing data');
-                const place = props.relativeLocation?.properties;
-                return {
-                    forecastUrl: props.forecast,
-                    hourlyUrl: props.forecastHourly ?? `${props.forecast}/hourly`,
-                    stationsUrl: props.observationStations,
-                    timezone: props.timeZone,
-                    place: place?.city ? [place.city, US_STATES[place.state] ?? place.state].filter(Boolean).join(', ') : null,
-                };
-            })
-            .catch((error) => {
-                pointRequests.delete(key); // never cache a failure
-                if (error instanceof HttpError && error.status === 404) throw new OutsideCoverageError();
-                throw error;
-            });
-        pointRequests.set(key, request);
+        pointRequests.set(key, lookup().catch((error) => {
+            pointRequests.delete(key); // never cache a failure
+            throw error;
+        }));
     }
     return pointRequests.get(key);
 }
@@ -138,8 +143,8 @@ const seriesOf = (observations, field) => thin(
     observations.filter((obs) => isNum(obs[field])).map((obs) => ({ t: obs.t, v: obs[field] })),
 );
 
-async function fetchObservations(station, start, signal) {
-    const data = await nwsJson(buildUrl(`${API.NWS}/stations/${station.id}/observations`, { start, limit: 500 }), { signal });
+async function fetchObservations(station, start, { signal, transport }) {
+    const data = await nwsJson(buildUrl(`${API.NWS}/stations/${station.id}/observations`, { start, limit: 500 }), { signal, transport });
     return parseObservations(data);
 }
 
@@ -150,7 +155,7 @@ async function fetchObservations(station, start, signal) {
  * reports both. Many rural stations have no barometer; pressure changes slowly
  * over distance, so it is then borrowed from the nearest airport station.
  */
-async function observe(stations, signal) {
+async function observe(stations, { signal, transport }) {
     const now = Date.now();
     const start = `${new Date(now - HISTORY_HOURS * HOUR_MS).toISOString().slice(0, 19)}Z`;
     const tried = new Set();
@@ -159,7 +164,7 @@ async function observe(stations, signal) {
     const attempt = async (station) => {
         tried.add(station.id);
         try {
-            return await fetchObservations(station, start, signal);
+            return await fetchObservations(station, start, { signal, transport });
         } catch (error) {
             if (isAbort(error)) throw error;
             lastError = error;
@@ -292,31 +297,31 @@ function forecastSky(periods, now) {
  * temperature and pressure, and a daily forecast. °F / mph / inHg, epoch-ms timestamps.
  * `current.pressureInHg` is null in the rare case that no barometer is in reach.
  */
-export async function fetchWeather(lat, lon, { signal } = {}) {
-    const point = await getPoint(lat, lon, signal);
+export async function fetchWeather(lat, lon, { signal, transport } = {}) {
+    const point = await getPoint(lat, lon, { signal, transport });
 
     const [forecast, hourly, stationList] = await Promise.all([
         // A spot on open water (a bay, just off a point) is in a marine forecast cell, which has
         // no daily forecast: NWS answers 404. Observations still work, so carry on without one.
-        nwsJson(`${point.forecastUrl}?units=us`, { signal }).catch((error) => {
+        nwsJson(`${point.forecastUrl}?units=us`, { signal, transport }).catch((error) => {
             if (error instanceof HttpError && error.status === 404) return { properties: { periods: [] } };
             throw error;
         }),
         // Hour-by-hour sky, wind and air temperature for the score outlook. Optional: no retry, short timeout,
         // and the 12-hour periods stand in if it does not arrive.
-        nwsFetch(`${point.hourlyUrl}?units=us`, { signal, timeoutMs: 8000 })
+        nwsFetch(`${point.hourlyUrl}?units=us`, { signal, timeoutMs: 8000, transport })
             .catch((error) => {
                 if (isAbort(error)) throw error;
                 return null;
             }),
-        nwsJson(`${point.stationsUrl}?limit=${STATIONS_LISTED}`, { signal }),
+        nwsJson(`${point.stationsUrl}?limit=${STATIONS_LISTED}`, { signal, transport }),
     ]);
     const periods = forecast.properties?.periods;
 
     const stations = (stationList.features ?? [])
         .map((feature) => ({ id: feature.properties?.stationIdentifier, name: prettySiteName(feature.properties?.name) }))
         .filter((station) => station.id);
-    const { now, primary, barometer } = await observe(stations, signal);
+    const { now, primary, barometer } = await observe(stations, { signal, transport });
 
     const temp = currentTemp(primary.observations, now);
     const wind = currentWind(primary.observations, now);
@@ -356,9 +361,9 @@ export async function fetchWeather(lat, lon, { signal } = {}) {
  * Weather alerts in effect (or issued and about to start) for a coordinate:
  * [{ event, severity, headline, onset, ends }] with epoch-ms times (ends may be null).
  */
-export async function fetchAlerts(lat, lon, { signal } = {}) {
+export async function fetchAlerts(lat, lon, { signal, transport } = {}) {
     // No retry and a short timeout: alerts must never hold up the rest of the page.
-    const data = await nwsFetch(`${API.NWS}/alerts/active?point=${lat.toFixed(4)},${lon.toFixed(4)}`, { signal, timeoutMs: 6000 });
+    const data = await nwsFetch(`${API.NWS}/alerts/active?point=${lat.toFixed(4)},${lon.toFixed(4)}`, { signal, timeoutMs: 6000, transport });
     return (data.features ?? [])
         .map(({ properties: p }) => ({
             event: String(p?.event ?? ''),
@@ -377,7 +382,7 @@ export async function fetchAlerts(lat, lon, { signal } = {}) {
  */
 export async function reverseGeocode(lat, lon, { signal } = {}) {
     try {
-        return (await getPoint(lat, lon, signal)).place;
+        return (await getPoint(lat, lon, { signal })).place;
     } catch (error) {
         if (isAbort(error)) throw error;
         return null;

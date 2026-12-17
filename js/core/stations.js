@@ -59,3 +59,13 @@ export function levelStation(stations, location, selected, filter = 'all') {
 
 /** Flow counts toward the score only on moving water, and never where the place is a lake. */
 export const flowApplies = (gauge, location) => Boolean(gauge?.flow) && gauge.kind === 'river' && location?.kind !== 'lake';
+
+/**
+ * What a choice of station and filter comes down to: the thermometer in use (null when the
+ * filter hides it, or nothing is chosen) and the gauge that goes with it. Two choices that
+ * come down to the same pair have the same histories.
+ */
+export function inUse(stations, location, selectedId, filter = 'all') {
+    const station = temperatureStations(stations, filter).find((entry) => entry.id === selectedId) ?? null;
+    return { station, gauge: levelStation(stations, location, station, filter) };
+}

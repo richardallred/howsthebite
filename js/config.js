@@ -26,6 +26,11 @@ export const API = {
     // share cached answers. Where the proxy is not deployed (plain static hosting,
     // local `npm start`) the app notices and talks to USGS directly instead.
     USGS_PROXY: '/api/usgs',
+    // Same-origin endpoint that gathers a place's conditions on the server, once for everyone
+    // looking at that place (functions/api/conditions.js). Where it is not deployed, or is
+    // switched off, the app notices and gathers them itself (js/api/conditions-api.js). Set
+    // this to '' on a host that will never have it, to save each visit the request that finds out.
+    CONDITIONS: '/api/conditions',
     // Same-origin caching proxy for lake outlines from OpenStreetMap (functions/api/lake.js).
     // Where it is not deployed the app asks the Overpass API directly (js/api/lake-api.js).
     LAKE_PROXY: '/api/lake',
