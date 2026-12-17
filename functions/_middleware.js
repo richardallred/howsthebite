@@ -9,6 +9,8 @@
 //   proxies) are left alone, so a page or installed app that is still open on the old
 //   address keeps working until its next load, which then lands on the new domain.
 //   Browsers and saved data are per address, so saved places do not carry over.
+//   (One proxy, /api/conditions, answers 404 on this address in production: see
+//   CONDITIONS_HOST in functions/api/conditions.js. Such a page gathers its own.)
 // _routes.json limits this function to page requests and the proxies, so static
 // files never wake a Worker.
 

@@ -25,6 +25,11 @@
 // CONDITIONS_ENDPOINT = "on" (wrangler.toml), which is for the Workers Paid plan. Off, it
 // answers 404, and the page takes that to mean there is no such address here.
 //
+// Nothing here limits how often it is asked: that is a Cloudflare rate-limiting rule on
+// the site's own domain (see the README). The same deployment also answers on pages.dev
+// addresses, which no rule of the domain's ever sees, so where CONDITIONS_HOST names the
+// domain (production, in wrangler.toml) the endpoint is a 404 on every other address.
+//
 // The Weather Service, USGS and the sea-surface temperature are reached through the
 // site's own proxies (./nws, ./usgs, ./sst.js), called here directly: they hold the USGS
 // key, say who is asking, keep each service's answers for as long as suits it, and serve
@@ -132,6 +137,7 @@ function sourcesFor(context) {
 export async function onRequestGet(context) {
     const { request, env, waitUntil } = context;
     if (env?.CONDITIONS_ENDPOINT !== 'on') return json({ error: 'Not found' }, 404);
+    if (env.CONDITIONS_HOST && new URL(request.url).hostname !== env.CONDITIONS_HOST) return json({ error: 'Not found' }, 404);
 
     // 400, not 404: to the page a 404 from here means the site has no such endpoint.
     const place = placeFrom(request.url);

@@ -181,6 +181,32 @@ test('switched off, the address is not there: the page gathers the conditions it
     assert.deepEqual(asked, []);
 });
 
+test('where the site names its own address, the endpoint is not there on any other', async () => {
+    // Cloudflare's rate-limiting rule guards the site's own domain. The pages.dev addresses
+    // the same deployment answers on never pass through it, so nothing is gathered there.
+    const env = { ...ON, CONDITIONS_HOST: 'howsthebite.io' };
+    const at = (host) => onRequestGet({ request: new Request(`https://${host}/api/conditions${CHICAGO}`), env });
+
+    for (const host of ['howsthebite.pages.dev', '2e9273b5.howsthebite.pages.dev', 'www.howsthebite.io']) {
+        const response = await at(host);
+        assert.equal(response.status, 404, host);
+        assert.equal(response.headers.get('cache-control'), 'no-store', host);
+    }
+    assert.deepEqual(asked, [], 'and nobody was asked anything');
+
+    const response = await at('howsthebite.io');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('x-cache'), 'miss');
+});
+
+test('where the site names no address, the endpoint answers wherever it is deployed', async () => {
+    // A pull request's preview, `wrangler pages dev`, somebody else's copy of the project.
+    for (const host of ['pr-34.howsthebite.pages.dev', 'localhost:8788']) {
+        const response = await onRequestGet({ request: new Request(`http://${host}/api/conditions${CHICAGO}`), env: ON });
+        assert.equal(response.status, 200, host);
+    }
+});
+
 test('without the weather there is no answer, and the failure is not kept', async () => {
     failures.nws = 503;
     const down = await call(CHICAGO);
