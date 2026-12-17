@@ -236,7 +236,7 @@ export async function loadHistories(
 async function loadFlowNormals(gauge, { location, timezone, known, signal, sources }) {
     if (!flowApplies(gauge, location)) return null;
     const today = monthDay(timezone);
-    if (known?.percentiles && known.stationId === gauge.id && known.monthDay === today) return known;
+    if (known && known.stationId === gauge.id && known.monthDay === today) return known; // "no record" is an answer too
     try {
         return { stationId: gauge.id, monthDay: today, percentiles: await sources.fetchFlowNormals(gauge.id, today, { signal }) };
     } catch (error) {

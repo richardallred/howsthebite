@@ -187,6 +187,25 @@ test('normal flow is asked for the date on the gauge\'s own calendar, and kept f
     assert.deepEqual(askedFor(stale.asked, 'fetchFlowNormals'), ['fetchFlowNormals(USGS-near,06-15)']);
 });
 
+test('a gauge with no normal flow on record is not asked again that day; one that failed to answer is', async (t) => {
+    pinClock(t);
+    const none = sources({ fetchFlowNormals: async () => null });
+    const loaded = await loadConditions(CHICAGO, { sources: none.live });
+    assert.deepEqual(loaded.flowNormals, { stationId: 'USGS-near', monthDay: '06-15', percentiles: null });
+
+    const again = sources({ fetchFlowNormals: async () => null });
+    const second = await loadConditions(CHICAGO, { sources: again.live, known: { flowNormals: loaded.flowNormals } });
+    assert.equal(second.flowNormals, loaded.flowNormals);
+    assert.deepEqual(askedFor(again.asked, 'fetchFlowNormals'), []);
+
+    // No answer is not "no record": nothing was learned, so the question is put again.
+    const down = sources({ fetchFlowNormals: fails() });
+    const failed = await loadConditions(CHICAGO, { sources: down.live });
+    const retry = sources();
+    await loadConditions(CHICAGO, { sources: retry.live, known: { flowNormals: failed.flowNormals } });
+    assert.deepEqual(askedFor(retry.asked, 'fetchFlowNormals'), ['fetchFlowNormals(USGS-near,06-15)']);
+});
+
 test('normal flow is left out for a lake, and when the gauge has no record to give', async () => {
     const lake = sources();
     const onLake = await loadConditions({ ...CHICAGO, kind: 'lake' }, { sources: lake.live });
