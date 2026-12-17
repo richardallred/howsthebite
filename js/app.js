@@ -1834,22 +1834,28 @@ function renderNearbyWater() {
     const key = groups.flatMap((group) => group.places.map((place) => `${place.name}|${place.miles}`)).join(';');
     if (container.dataset.key === key) return;
     container.dataset.key = key;
+    nearbyLinks = [];
     container.replaceChildren(
         el('span', { class: 'chips-label' }, 'Nearby water'),
         // Each kind keeps its own places, so small creeks never crowd out the lakes or the bay.
         ...groups.map((group) => el('span', { class: 'nearby-group', role: 'group', 'aria-label': group.label },
             el('span', { class: 'nearby-kind', 'aria-hidden': 'true' }, group.label),
-            ...group.places.map((place) => el('a', {
-                class: 'chip chip-water',
-                href: placeHref(addressPlace(place), place.mode ? { mode: place.mode } : {}),
-                title: [place.detail, `${place.miles} mi away`].filter(Boolean).join(' · '),
-                onClick: (event) => {
-                    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-                    event.preventDefault();
-                    chooseNearbyWater(place);
-                },
-            }, el('span', null, place.label), el('span', { class: 'chip-meta' }, `${place.miles} mi`))))),
+            ...group.places.map((place) => {
+                const link = el('a', {
+                    class: 'chip chip-water',
+                    href: placePath(addressPlace(place)), // its choices join it later: see syncNearbyLinks
+                    title: [place.detail, `${place.miles} mi away`].filter(Boolean).join(' · '),
+                    onClick: (event) => {
+                        if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                        event.preventDefault();
+                        chooseNearbyWater(place);
+                    },
+                }, el('span', null, place.label), el('span', { class: 'chip-meta' }, `${place.miles} mi`));
+                nearbyLinks.push([link, placeHref(addressPlace(place), place.mode ? { mode: place.mode } : {})]);
+                return link;
+            }))),
     );
+    syncNearbyLinks();
 }
 
 function renderUpdatedAt() {
@@ -1988,18 +1994,36 @@ function syncAddress() {
     }
 }
 
+/** The "Nearby water" links on screen, each with its full address: [link, address]. */
+let nearbyLinks = [];
+
+/**
+ * Give the links to nearby water their full addresses, which say what kind of water each is
+ * and how it is fished (?water=lake&mode=inshore): whoever opens one in a new tab, or copies
+ * it, needs that. Like the page's own address, they wait for the visitor. A search engine
+ * follows every link it is shown, and Search Console lists each address with choices as an
+ * "Alternate page with proper canonical tag"; shown the place's canonical address instead,
+ * it finds the one page there is. The links are changed where they stand: a new link put
+ * under a finger at its first touch would swallow the tap.
+ */
+function syncNearbyLinks() {
+    if (!visitorActive) return;
+    for (const [link, href] of nearbyLinks) link.setAttribute('href', href);
+}
+
 let visitorActive = false;
-// Anything a person does before copying or sharing the address, including leaving the page
+// Anything a person does before copying or sharing an address, including leaving the page
 // for the address bar or another tab (blur, pagehide).
 const VISITOR_EVENTS = ['pointerdown', 'pointermove', 'keydown', 'touchstart', 'wheel', 'scroll', 'blur', 'pagehide'];
 
-/** Start keeping the address in step with the choices once someone is using the page. */
+/** Start keeping the address, and the links to nearby water, in step with the choices once someone is using the page. */
 function watchForVisitor() {
     const options = { capture: true, passive: true };
     const onActivity = () => {
         for (const type of VISITOR_EVENTS) window.removeEventListener(type, onActivity, options);
         visitorActive = true;
         syncAddress();
+        syncNearbyLinks();
     };
     for (const type of VISITOR_EVENTS) window.addEventListener(type, onActivity, options);
 }

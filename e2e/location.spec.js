@@ -285,12 +285,31 @@ test.describe('nearby water', () => {
         await expect(nearby.getByRole('group', { name: 'Lakes' }).getByRole('link')).toHaveText([/^Little Lake\s*1 mi$/, /^Test Reservoir\s*\d+ mi$/]);
         await expect(nearby.getByRole('group', { name: 'Rivers' }).getByRole('link')).toHaveText([/^Des Plaines River\s*1 mi$/, /^Fox River\s*2 mi$/]);
         await expect(nearby.getByRole('group', { name: 'Salt water' })).toHaveCount(0); // inland
-        await expect(nearby.getByRole('link', { name: /Test Reservoir/ })).toHaveAttribute('href', /test-reservoir-illinois\?.*water=lake/);
 
         await nearby.getByRole('link', { name: /Test Reservoir/ }).click();
         await app.loaded();
         await expect(page.getByRole('heading', { level: 1 })).toHaveText('Test Reservoir, Illinois');
         await expect(nearby).toBeHidden(); // already on the water
+    });
+
+    test('a link says what kind of water it leads to once someone uses the page; a search engine is shown the place\'s one address', async ({ page, app }) => {
+        await app.open();
+        await app.loaded();
+
+        const links = page.locator('#nearbyWater').getByRole('link');
+        const reservoir = links.filter({ hasText: 'Test Reservoir' });
+        const addresses = () => links.evaluateAll((all) => all.map((link) => link.getAttribute('href')));
+        await expect(links).toHaveCount(4);
+        // As a search engine reads the page: every link is a place's canonical address, with nothing after it.
+        for (const address of await addresses()) expect(address).toMatch(/^\/fishing\/-?[\d.]+,-?[\d.]+\/[a-z0-9-]+$/);
+        await expect(reservoir).toHaveAttribute('href', /\/test-reservoir-illinois$/);
+
+        // The same links (not new ones, which would swallow a first tap) then carry the choices.
+        const shown = await reservoir.elementHandle();
+        await page.mouse.move(10, 10);
+        await expect(reservoir).toHaveAttribute('href', /\/test-reservoir-illinois\?water=lake$/);
+        await expect(links.filter({ hasText: 'Fox River' })).toHaveAttribute('href', /\/fox-river-illinois\?water=river$/);
+        expect(await shown.evaluate((link) => link.isConnected)).toBe(true);
     });
 
     test('on the coast, a bay opens in inshore mode', async ({ page, app }) => {
