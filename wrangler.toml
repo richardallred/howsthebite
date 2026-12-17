@@ -17,3 +17,15 @@ compatibility_date = "2026-11-01"
 # the address answers 404 and the page gathers the conditions itself, as it does on any host.
 [vars]
 CONDITIONS_ENDPOINT = "on"
+
+# Production also names the one address the endpoint answers on. A Cloudflare rate-limiting
+# rule on that domain limits how often it can be asked (README, "Limit how often the
+# conditions endpoint can be asked"); the project's pages.dev addresses never pass through
+# the domain's rules, so there the endpoint is a 404. Pull request previews and
+# `wrangler pages dev` use the variables above and answer wherever they are.
+#
+# Pages does not merge these with [vars]: this is the whole list for production, so a
+# variable added above has to be repeated here (tests/deploy-config.test.js checks).
+[env.production.vars]
+CONDITIONS_ENDPOINT = "on"
+CONDITIONS_HOST = "howsthebite.io"

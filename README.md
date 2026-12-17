@@ -167,6 +167,24 @@ One-time setup:
 4. **Custom domain** (optional): Cloudflare dashboard → Workers & Pages → your project → Custom
    domains → add the domain. If the domain is registered or hosted at Cloudflare the DNS record is
    created for you.
+5. **Limit how often the conditions endpoint can be asked** (where it is on and the site has
+   its own domain). [Why](#the-conditions-endpoint): an answer nobody has asked for lately
+   costs a couple of dozen requests to the services. The limit is a rule on the domain, kept in
+   the Cloudflare account, not in this repository. In the dashboard, open the domain, then
+   **Security** → **Security rules** → **Create rule** → **Rate limiting rules**, and fill in:
+
+   | Setting | Value |
+   | --- | --- |
+   | Rule name | `Conditions endpoint` |
+   | When incoming requests match | *URI Path* *equals* `/api/conditions`, which as an expression is `(http.request.uri.path eq "/api/conditions")` |
+   | With the same characteristics | *IP* |
+   | When rate exceeds | 10 requests per 10 seconds |
+   | Then take action | *Block*, for a duration of 10 seconds |
+
+   Then **Deploy**. Ten seconds is the only period and the only duration on Cloudflare's free
+   plan, which allows a domain one rate-limiting rule; the paid plans allow longer ones. Then
+   make sure `CONDITIONS_HOST` in `wrangler.toml` names the domain, so that the endpoint
+   answers nowhere the rule cannot see.
 
 After that, `npm run deploy` publishes a new version.
 
@@ -220,6 +238,17 @@ curl -sI https://<your-site>/fishing/35.6,-82.55/asheville-north-carolina | grep
 The second command should print `x-cache: miss` the first time and `x-cache: hit` when repeated.
 The third should print a title and canonical address naming Asheville, and the fourth shows that
 place pages carry the security headers too.
+
+Where the conditions endpoint is on, two more check its limit and that it answers on the
+site's own domain only:
+
+```bash
+for i in $(seq 1 30); do curl -s -o /dev/null -w '%{http_code} ' "https://<your-site>/api/conditions?lat=41.878&lon=-87.63&v=1"; done; echo
+curl -s -o /dev/null -w '%{http_code}\n' "https://<project>.pages.dev/api/conditions?lat=41.878&lon=-87.63&v=1"
+```
+
+The first should print `200`s that turn to `429` (Cloudflare is a few seconds behind, so
+more than ten get through), and the second `404`.
 
 Other static hosts (GitHub Pages, Netlify, S3, …) work too: publish `dist/` at the root of a
 domain (the page uses absolute paths such as `/styles.css`, so it cannot live in a subfolder).
@@ -305,9 +334,22 @@ visitor's own choices.
   only the version it writes and refuses any other with a 400, which the page treats as a
   failure and loads the long way. Raise it when the answer changes in a way an older page
   would trip on.
-- **Nothing in the function limits how often it is asked.** A request for a place nobody has
-  looked at in the last five minutes sets off 12 to 26 requests to the services, so if the
-  address is ever abused, add a Cloudflare rate-limiting rule for `/api/conditions`.
+- **A rule on the domain limits how often it can be asked; the function does not.** A request
+  for a place nobody has looked at in the last five minutes sets off 12 to 26 requests to the
+  services. So the site's domain carries a Cloudflare rate-limiting rule (step 5 of the
+  [one-time setup](#deploying-to-cloudflare-pages)): past 10 requests to `/api/conditions` in
+  10 seconds from one IP address, that address is refused with a 429 for the next 10 seconds.
+  A refused page gathers the conditions itself, so a false alarm costs a slower load and
+  nothing else. Cloudflare counts in each of its data centres separately and a few seconds
+  behind, so the limit is approximate.
+- **In production it answers on the site's own domain only.** The same deployment can also be
+  reached at `howsthebite.pages.dev` and at a `<hash>.howsthebite.pages.dev` address for each
+  deploy, and requests to those never pass through the domain's rules. So `wrangler.toml`
+  gives production one more variable, `CONDITIONS_HOST`, and on any other address the endpoint
+  is a 404, which the page takes to mean there is none. Pull request previews and
+  `wrangler pages dev` have no such variable and answer wherever they are, so the endpoint can
+  still be tried before a merge. A copy of this project changes `CONDITIONS_HOST` to its own
+  domain, or removes the `[env.production.vars]` table if it has none.
 
 The `x-cache` response header reports `hit`, `miss` or, where there is no edge cache, `bypass`.
 On a host that will never have the endpoint, setting `API.CONDITIONS` to `''` in `js/config.js`
