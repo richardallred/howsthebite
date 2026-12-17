@@ -137,6 +137,44 @@ test.describe('where the site answers for a place', () => {
     });
 });
 
+test.describe('where the site is slow to answer', () => {
+    // A place nobody has asked about lately is gathered by the server first, which can take
+    // longer than the browser gathering it. The page gives the site a head start, not the visit.
+    test('the page gathers the conditions itself meanwhile, shows them, and lets the site finish', async ({ page, api, app }) => {
+        api.proxy = true;
+        api.conditions = true;
+        let answer;
+        const held = new Promise((resolve) => { answer = resolve; });
+        let asked = 0;
+        await page.route((url) => url.pathname.endsWith('/api/conditions'), async (route) => {
+            asked += 1;
+            if (asked === 1) await held;
+            await route.fallback();
+        });
+        const finished = page.waitForEvent('requestfinished', (request) => request.url().includes('/api/conditions'));
+
+        await app.open();
+
+        await expect(page.locator('#nowScore')).toHaveText(DEFAULT_SCORE);
+        await expect(app.factor('Water temperature').locator('.factor-value')).toHaveText('68.0°F');
+        expect(asked).toBe(1);
+        expect(api.count('conditions')).toBe(0); // still held
+        const direct = api.count('nws');
+        expect(direct).toBeGreaterThan(0); // gathered by the browser
+
+        // The request was left open, so the server could finish and keep the place for the next asker.
+        answer();
+        await finished;
+        await expect(page.locator('#nowScore')).toHaveText(DEFAULT_SCORE);
+
+        // Next time the site answers at once, and is the one used.
+        await page.getByRole('button', { name: 'Refresh conditions' }).click();
+        await expect.poll(() => api.count('conditions')).toBe(2);
+        await app.loaded();
+        expect(api.count('nws')).toBe(direct);
+    });
+});
+
 test.describe('where the site cannot answer', () => {
     test('a failing answer is set aside for this load, and asked for again on the next', async ({ page, api, app }) => {
         api.proxy = true;

@@ -380,6 +380,122 @@ test('a load that is cancelled while the site is being asked rejects as cancelle
     await assert.rejects(fetchConditions(CHICAGO, { sources: live }), { name: 'AbortError' });
 });
 
+// The site gets a head start of a second and a half. A place nobody has asked about lately
+// has to be gathered there first, which can take longer than gathering it here.
+
+const HEAD_START_MS = 1500;
+const deferred = () => {
+    const handle = {};
+    handle.promise = new Promise((resolve, reject) => Object.assign(handle, { resolve, reject }));
+    return handle;
+};
+/** Lets everything already resolved run its course. */
+const settled = () => new Promise((resolve) => { setImmediate(resolve); });
+
+/** A site whose answer, and a weather service whose forecast, arrive when the test says so. */
+function racing(t, overrides = {}) {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const site = deferred();
+    const weather = deferred();
+    const seen = {};
+    const { live, asked } = sources({
+        fetchSharedConditions: (location, { signal } = {}) => { seen.site = signal; return site.promise; },
+        fetchWeather: (lat, lon, { signal } = {}) => { seen.weather = signal; return weather.promise; },
+        ...overrides,
+    });
+    return { live, asked, site, weather, seen };
+}
+
+test('a site slow to answer is given a head start, then the page gathers the conditions too and uses its own', async (t) => {
+    const { live, asked, weather, seen } = racing(t);
+    const loading = fetchConditions(CHICAGO, { sources: live });
+
+    t.mock.timers.tick(HEAD_START_MS - 1);
+    await settled();
+    assert.deepEqual(asked, ['fetchSharedConditions()'], 'only the site is asked during its head start');
+
+    t.mock.timers.tick(1);
+    await settled();
+    assert.deepEqual(askedFor(asked, 'fetchWeather'), ['fetchWeather(41.88,-87.63)']);
+
+    weather.resolve(WEATHER);
+    const loaded = await loading;
+    assert.equal(loaded.weather, WEATHER);
+    assert.equal(loaded.selectedStationId, 'USGS-near');
+    // Left to finish: the server is still gathering the place, and keeps it for the next asker.
+    assert.notEqual(seen.site?.aborted, true);
+});
+
+test('the site\'s answer arriving first after all is the one used, and the page\'s own gathering stops', async (t) => {
+    const { live, asked, site, seen } = racing(t);
+    const shared = await sharedAnswer();
+    const loading = fetchConditions(CHICAGO, { sources: live });
+    t.mock.timers.tick(HEAD_START_MS);
+    await settled();
+
+    site.resolve(shared);
+    const loaded = await loading;
+
+    assert.deepEqual(loaded.weather, WEATHER);
+    assert.deepEqual(loaded.waterHistory, [{ t: 1, v: 61 }]);
+    assert.equal(seen.weather.aborted, true, 'nothing more is asked of the services');
+    assert.deepEqual(askedFor(asked, 'fetchWaterHistory'), []);
+});
+
+test('a site that turns out to have no answer leaves the page\'s own gathering to finish', async (t) => {
+    const { live, site, weather, seen } = racing(t);
+    const loading = fetchConditions(CHICAGO, { sources: live });
+    t.mock.timers.tick(HEAD_START_MS);
+    await settled();
+
+    site.resolve(null);
+    await settled();
+    assert.equal(seen.weather.aborted, false);
+    weather.resolve(WEATHER);
+
+    assert.equal((await loading).weather, WEATHER);
+});
+
+test('when the page cannot get the weather itself, the site\'s answer is waited for', async (t) => {
+    const shared = await sharedAnswer();
+    const reached = racing(t);
+    const loading = fetchConditions(CHICAGO, { sources: reached.live });
+    t.mock.timers.tick(HEAD_START_MS);
+    await settled();
+    reached.weather.reject(new Error('weather.gov is blocked on this network'));
+    await settled();
+    reached.site.resolve(shared);
+    assert.deepEqual((await loading).weather, WEATHER);
+});
+
+test('when neither the page nor the site can get the weather, the page\'s own reason is the one given', async (t) => {
+    const neither = racing(t);
+    const failing = fetchConditions(CHICAGO, { sources: neither.live });
+    t.mock.timers.tick(HEAD_START_MS);
+    await settled();
+    neither.weather.reject(new Error('weather.gov is down'));
+    await settled();
+    neither.site.resolve(null);
+    const failed = await failing;
+    assert.equal(failed.weather, null);
+    assert.equal(failed.error.message, 'weather.gov is down');
+});
+
+test('a load cancelled while both are being asked rejects as cancelled', async (t) => {
+    const controller = new AbortController();
+    const { live, site, weather } = racing(t);
+    const loading = fetchConditions(CHICAGO, { sources: live, signal: controller.signal });
+    t.mock.timers.tick(HEAD_START_MS);
+    await settled();
+
+    const cancelled = new DOMException('Superseded', 'AbortError');
+    controller.abort(cancelled);
+    site.reject(cancelled);
+    weather.reject(cancelled);
+
+    await assert.rejects(loading, { name: 'AbortError' });
+});
+
 // ---------------------------------------------------------------------------
 // loadHistories
 // ---------------------------------------------------------------------------

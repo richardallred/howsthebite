@@ -280,6 +280,13 @@ visitor's own choices.
   station or the Lakes or Rivers filter gets the same answer, and their browser fetches the two
   histories of their own station. A beach's wave-forecast cell, found once per browser, stays
   remembered there.
+- **The page gives it a head start, not the whole visit.** An answer already kept at the edge
+  arrives in a fraction of a second. A place nobody has asked about in the last five minutes
+  has to be gathered by the function first, which can take several seconds. If no answer has
+  come after 1.5 seconds the browser starts gathering the conditions itself as well, and the
+  page shows whichever arrives first. The request to the endpoint is left open, so the function
+  finishes and keeps the place for the next visitor; the price is that such a place is
+  gathered twice, once by each.
 - **The page does not depend on it.** A 404 on the first request (plain static hosting,
   `npm start`, the switch off) means there is no endpoint here, and it is left alone for five
   minutes before being asked once more, in case that was a deploy in progress. Any other

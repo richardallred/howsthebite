@@ -11,7 +11,7 @@
 // one angler. On the server (functions/api/conditions.js), sharedConditions gathers it once
 // for everyone looking at that place. fetchConditions is what the page calls: it takes the
 // server's answer where the site has one and makes it this angler's, and otherwise gathers
-// the conditions here.
+// the conditions here. A server slow to answer is not waited on: both are then asked.
 
 import { API, APP } from '../config.js';
 import { lakesNear, saltWaterNear } from '../core/nearby-water.js';
@@ -137,15 +137,60 @@ export async function loadConditions(location, { signal, waterFilter = 'all', pr
     };
 }
 
+// How long the site's answer is waited for alone. One kept at the edge arrives well inside
+// it. A place nobody has asked about lately has to be gathered by the server first, which can
+// take longer than gathering it here.
+const HEAD_START_MS = 1500;
+const SLOW = Symbol('slow');
+
+/** The site's answer if it comes within its head start, SLOW otherwise. */
+function withinHeadStart(asking) {
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => resolve(SLOW), HEAD_START_MS);
+        asking.then(resolve, reject).finally(() => clearTimeout(timer));
+    });
+}
+
 /**
  * A place's conditions for the page: the answer the site shares for the place where it has
  * one (a single request), made this angler's; otherwise gathered here by loadConditions.
  * Same options, same answer either way.
+ *
+ * The site is asked first. If it has not answered within its head start, the conditions are
+ * gathered here as well, and whichever has them first is used.
  */
 export async function fetchConditions(location, options = {}) {
     const { signal, sources = LIVE } = options;
-    const shared = await sources.fetchSharedConditions(location, { signal });
-    return shared ? personal(shared, location, options) : loadConditions(location, options);
+    const asking = sources.fetchSharedConditions(location, { signal });
+    const early = await withinHeadStart(asking);
+    if (early !== SLOW) return early ? personal(early, location, options) : loadConditions(location, options);
+
+    // Its own signal, so that the gathering can be stopped without stopping the load.
+    const own = new AbortController();
+    const stop = () => own.abort(signal.reason);
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', stop, { once: true });
+    const gathering = loadConditions(location, { ...options, signal: own.signal });
+    // Whichever loses is left to settle unheard.
+    asking.catch(() => {});
+    gathering.catch(() => {});
+
+    try {
+        const first = await Promise.race([asking.then((shared) => ({ shared })), gathering.then((gathered) => ({ gathered }))]);
+        if (first.shared) {
+            own.abort(superseded());
+            return await personal(first.shared, location, options);
+        }
+        if ('shared' in first) return await gathering; // the site has nothing for this place
+        // The request to the site is not cancelled: the server goes on gathering the place,
+        // and keeps it for whoever asks next.
+        if (first.gathered.weather) return first.gathered;
+        // No weather from here (a network that blocks the service, say): the site may have it.
+        const shared = await asking;
+        return shared ? await personal(shared, location, options) : first.gathered;
+    } finally {
+        signal?.removeEventListener('abort', stop);
+    }
 }
 
 /**
