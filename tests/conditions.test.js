@@ -321,6 +321,24 @@ test('a saved station that is the one the server picked asks nothing more', asyn
     assert.equal(asked.length, 1, 'the same thermometer and the same gauge: the shared histories are theirs');
 });
 
+test('a shared answer worked out before midnight gets today\'s normal flow, and nothing else is asked again', async (t) => {
+    pinClock(t);
+    const today = { stationId: 'USGS-near', monthDay: '06-15', percentiles: PERCENTILES };
+    const shared = await sharedAnswer();
+    shared.flowNormals = { stationId: 'USGS-near', monthDay: '06-14', percentiles: { ...PERCENTILES, 50: 1 } };
+
+    const { live, asked } = withEndpoint(shared);
+    const loaded = await fetchConditions(CHICAGO, { sources: live });
+    assert.deepEqual(loaded.flowNormals, today);
+    assert.deepEqual(asked, ['fetchSharedConditions()', 'fetchFlowNormals(USGS-near,06-15)']);
+
+    // Today's, already in hand from an earlier load, saves the question.
+    const held = withEndpoint(shared);
+    const again = await fetchConditions(CHICAGO, { sources: held.live, known: { flowNormals: today } });
+    assert.equal(again.flowNormals, today);
+    assert.deepEqual(held.asked, ['fetchSharedConditions()']);
+});
+
 test('what this browser learned of a beach outlasts the server\'s answer', async () => {
     const remembered = { surf: true, gridUrl: GRID_URL };
 

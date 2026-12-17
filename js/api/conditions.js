@@ -187,11 +187,16 @@ async function personal(shared, location, { signal, waterFilter = 'all', preferr
     const stations = shared.stations ?? [];
     const mine = pickStation(stations, location, { filter: waterFilter, preferredId: preferredStationId })?.id ?? null;
     const [theirs, ours] = [inUse(stations, location, shared.selectedStationId), inUse(stations, location, mine, waterFilter)];
+    const { timezone } = shared.weather;
     if (theirs.station?.id !== ours.station?.id || theirs.gauge?.id !== ours.gauge?.id) {
         Object.assign(conditions, await loadHistories(
-            { location, stations, selectedStationId: mine, waterFilter, timezone: shared.weather.timezone, known: known.flowNormals ?? shared.flowNormals },
+            { location, stations, selectedStationId: mine, waterFilter, timezone, known: known.flowNormals ?? shared.flowNormals },
             { signal, sources },
         ));
+    } else if (shared.flowNormals && shared.flowNormals.monthDay !== monthDay(timezone)) {
+        // Worked out before midnight and still being shared after it: the normal flow is
+        // yesterday's date's. Today's is one question, and the rest of the answer stands.
+        conditions.flowNormals = await loadFlowNormals(ours.gauge, { location, timezone, known: known.flowNormals ?? null, signal, sources });
     }
     conditions.selectedStationId = mine;
     return conditions;
