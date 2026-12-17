@@ -518,7 +518,8 @@ body.page { padding-bottom: 0; }
 .location-lede { max-width: 62ch; min-height: 1.4em; margin-top: 8px; font-size: 0.9375rem; line-height: 1.4; color: var(--ink-2); text-wrap: pretty; }
 @media (max-width: 640px) { .location-lede { min-height: 2.8em; } }
 .location-meta { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
-.location-meta p { display: flex; align-items: center; gap: 2px; min-height: 24px; font: 400 0.75rem/1.4 var(--font-mono); color: var(--muted); } /* as tall as the tip it gains */
+/* As tall as the tip it gains, and as wide as "Updated 59 min ago" with it: the Refresh and Share buttons beside it stay put as the text changes. */
+.location-meta p { display: flex; align-items: center; gap: 2px; min-width: 12.5em; min-height: 24px; font: 400 0.75rem/1.4 var(--font-mono); color: var(--muted); }
 
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .chips-label { font: 600 0.8125rem/1 var(--font); color: var(--muted); margin-right: 2px; }

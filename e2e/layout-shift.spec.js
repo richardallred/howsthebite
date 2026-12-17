@@ -33,6 +33,23 @@ function recordShifts() {
     }).observe({ type: 'layout-shift', buffered: true });
 }
 
+/**
+ * Notes where the Refresh and Share buttons are, frame by frame, from the first frame they
+ * exist. They follow the status text ("Loading conditions…", then "Updated just now"), and
+ * a button that slides away as the text changes is one a thumb misses.
+ */
+function recordButtons() {
+    window.buttonPlaces = { refreshBtn: [], shareBtn: [] };
+    const look = () => {
+        for (const [id, seen] of Object.entries(window.buttonPlaces)) {
+            const left = document.getElementById(id)?.getBoundingClientRect().left;
+            if (left !== undefined && seen.at(-1) !== left) seen.push(left);
+        }
+        requestAnimationFrame(look);
+    };
+    look();
+}
+
 /** The largest session window: shifts less than 1 s apart, within 5 s in all. */
 function cumulativeLayoutShift(shifts) {
     let largest = 0;
@@ -62,8 +79,13 @@ for (const [device, viewport] of Object.entries(VIEWPORTS)) {
                 return route.fallback();
             });
             await page.addInitScript(recordShifts);
+            await page.addInitScript(recordButtons);
             await app.open(scenario.path);
             await page.waitForTimeout(1500); // the water trend and anything else that follows the first paint
+
+            const places = await page.evaluate(() => window.buttonPlaces);
+            expect(places.refreshBtn, 'where the Refresh button was, left edge in px').toHaveLength(1);
+            expect(places.shareBtn, 'where the Share button was, left edge in px').toHaveLength(1);
 
             const cls = cumulativeLayoutShift(await page.evaluate(() => window.layoutShifts));
             expect(cls, 'cumulative layout shift').toBeLessThan(MAX_CLS);
