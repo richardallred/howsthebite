@@ -64,6 +64,16 @@ test('a host with no stand-in reports the direct failure, and is not asked again
     assert.deepEqual(asked, [POINT, '/api/nws/points/41.8781,-87.6298', POINT]);
 });
 
+test('a stand-in that is there but failing is not written off: the next request asks it again', async () => {
+    // The host's own error page, with no word from the Weather Service: the stand-in exists and is broken just now.
+    standIn = async () => new Response('<html>Something went wrong</html>', { status: 500, headers: { 'content-type': 'text/html' } });
+    await assert.rejects(nwsFetch(POINT), TypeError);
+
+    standIn = async () => json(200, { properties: { forecast: 'f' } }, { 'x-proxy': 'nws' });
+    assert.deepEqual(await nwsFetch(POINT), { properties: { forecast: 'f' } });
+    assert.deepEqual(asked, [POINT, '/api/nws/points/41.8781,-87.6298', POINT, '/api/nws/points/41.8781,-87.6298']);
+});
+
 test('the Weather Service\'s own "no data for this spot", come through the stand-in, is passed on', async () => {
     standIn = async () => json(404, { title: 'Data Unavailable For Requested Point' }, { 'x-proxy': 'nws' });
     await assert.rejects(nwsFetch(POINT), (error) => error instanceof HttpError && error.status === 404);

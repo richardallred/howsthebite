@@ -53,8 +53,10 @@ export async function nwsFetch(url, { signal, timeoutMs, transport } = {}) {
                 route = 'proxy';
                 throw proxyError; // NWS's own answer, e.g. 404 for a spot it does not cover
             }
-            // The stand-in answered with something of its own (a static host's 404 page): there is none.
-            if (proxyError instanceof HttpError || proxyError instanceof SyntaxError) route = 'direct-only';
+            // A static host answers the stand-in's address with its 404, or with a page: there is none.
+            // Any other failure may be a stand-in in trouble, which the next request can try again.
+            const notDeployed = (proxyError instanceof HttpError && [404, 405].includes(proxyError.status)) || proxyError instanceof SyntaxError;
+            if (notDeployed) route = 'direct-only';
             throw error;
         }
     }
