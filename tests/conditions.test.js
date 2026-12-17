@@ -300,6 +300,17 @@ test('whether a place is an ocean beach is worth remembering, along with the wav
     assert.deepEqual(bay.hint, { surf: false, gridUrl: null });
 });
 
+test('a beach service that does not answer settles nothing: what was known last time stands', async () => {
+    const silent = () => coastal({ fetchBeachForecast: fails() }).live;
+    const remembered = await loadCoast(GALVESTON, { sources: silent(), hint: { surf: true, gridUrl: GRID_URL } });
+    assert.equal(remembered.coast.surf, true);
+    assert.equal(remembered.hint, undefined, 'nothing new to remember');
+
+    const firstVisit = await loadCoast(GALVESTON, { sources: silent() });
+    assert.equal(firstVisit.coast.surf, false);
+    assert.equal(firstVisit.hint, undefined);
+});
+
 // ---------------------------------------------------------------------------
 // waterTrendSource
 // ---------------------------------------------------------------------------

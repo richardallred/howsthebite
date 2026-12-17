@@ -247,7 +247,8 @@ export async function loadCoast(location, { signal, hint = null, sources = LIVE 
     const stations = await sources.nearestCoastStations(lat, lon, { signal, tempWithinMi: COAST_TEMP_MAX_MI });
     if (!stations.tide.length) return { coast: { tidal: false } };
 
-    const quiet = (promise, fallback = null) => promise.catch((error) => {
+    // No default for `fallback`: a default would turn the `undefined` asked for below into its own value.
+    const quiet = (promise, fallback) => promise.catch((error) => {
         if (isAbort(error)) throw error;
         return fallback;
     });
