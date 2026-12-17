@@ -2225,11 +2225,12 @@ async function load() {
     renderUpdatedAt();
     showNearbyWater(location); // from bundled lists, but never waited for
 
+    const filterAsked = state.waterFilter;
     let loaded;
     try {
         loaded = await fetchConditions(location, {
             signal,
-            waterFilter: state.waterFilter,
+            waterFilter: filterAsked,
             preferredStationId: storage.getPreferredStation(location),
             known: { species: Boolean(speciesCounts()), coastHint: storage.getCoastHint(location), flowNormals: state.flowNormals },
         });
@@ -2282,9 +2283,11 @@ async function load() {
     loadWaterTrend();
     loadLake();
 
-    // A station or a filter chosen while this was loading is not in the answer: go and get its histories.
+    // A station or a filter chosen while this was loading is not in the answer: go and get its
+    // histories. A new filter can keep the thermometer and still change the gauge.
     const wanted = bestStation(location)?.id ?? null;
-    if (wanted !== state.selectedStationId) selectStation(wanted, { remember: false });
+    const refiltered = state.waterFilter !== filterAsked;
+    if (wanted !== state.selectedStationId || refiltered) selectStation(wanted, { remember: false, force: refiltered });
 }
 
 function saveSnapshot() {
