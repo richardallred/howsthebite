@@ -11,7 +11,10 @@
 //     waiting on the last. Here they are made from the server, next door to the services,
 //     and the page makes one.
 //   * Everyone looking at the same place within five minutes shares one answer, and the
-//     services are asked once.
+//     services are asked once for all of them. The exception is requests that arrive
+//     while the first is still being gathered: each of those gathers its own. A Worker
+//     cannot safely hand one request's unfinished work to another, and the proxies'
+//     own caches fill as the first goes, which takes most of the cost out of the rest.
 //   * The loader is the page's own (js/api/conditions.js), so the two cannot drift apart.
 //     The page still works out the score, and still gathers everything itself wherever
 //     this address is missing, switched off or failing (js/api/conditions-api.js).
@@ -33,6 +36,7 @@ import STATIONS from '../../data/coops-stations.json' with { type: 'json' };
 import { SHAPE } from '../../js/api/conditions-api.js';
 import { sharedConditions, sourcesVia } from '../../js/api/conditions.js';
 import { seaSurfaceReading, stationsNear } from '../../js/api/coast-api.js';
+import { until } from '../../js/api/http.js';
 import { roundCoord } from '../../js/core/util.js';
 import { SITE } from '../_middleware.js';
 import * as nws from './nws/[[path]].js';
@@ -78,15 +82,6 @@ export function placeFrom(requestUrl) {
     return { location: kind ? { lat, lon, kind } : { lat, lon }, key: key.href };
 }
 
-/** fetch() gives up when its signal fires. A call into one of the site's own proxies has to be made to. */
-function until(signal, answer) {
-    if (!signal) return answer;
-    return Promise.race([answer, new Promise((_, reject) => {
-        if (signal.aborted) reject(signal.reason);
-        else signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-    })]);
-}
-
 /**
  * How the loader's requests leave this function (see `transport` in js/api/http.js): the
  * Weather Service and USGS by way of the site's own proxies, everything else straight out,
@@ -97,6 +92,7 @@ export function transportFor({ request, env, waitUntil }) {
     return async (input, init = {}) => {
         const url = new URL(input); // an address with no host cannot be asked from a server: rejects, as fetch() would
         if (url.hostname === NWS_HOST) {
+            // fetch() gives up when its signal fires; a call into one of the site's own proxies has to be made to.
             return until(init.signal, nws.onRequestGet({
                 request: new Request(`${site}/api/nws${url.pathname}${url.search}`),
                 params: { path: url.pathname.slice(1).split('/') },

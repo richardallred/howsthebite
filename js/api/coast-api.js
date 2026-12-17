@@ -14,7 +14,7 @@
 
 import { API } from '../config.js';
 import { HOUR_MS, distanceMiles, isNum } from '../core/util.js';
-import { HttpError, buildUrl, fetchJson, isAbort } from './http.js';
+import { HttpError, buildUrl, fetchJson, isAbort, until } from './http.js';
 import { nwsFetch } from './nws.js';
 
 const TIMEOUT_MS = 8000; // everything here is optional: the score copes without it
@@ -23,16 +23,20 @@ const HAS_WATER_TEMP = 2;
 
 let stationList = null;
 
-/** The bundled CO-OPS station list: [[id, name, lat, lon, flags], …]. Loaded once. */
+/**
+ * The bundled CO-OPS station list: [[id, name, lat, lon, flags], …]. Loaded once, for
+ * everyone who asks, so no caller's `signal` goes with the request: a caller that gives up
+ * stops waiting, and the list still arrives for the rest.
+ */
 export function loadStationList(signal) {
     if (!stationList) {
-        stationList = fetchJson(new URL('/data/coops-stations.json', document.baseURI), { signal, timeoutMs: TIMEOUT_MS })
+        stationList = fetchJson(new URL('/data/coops-stations.json', document.baseURI), { timeoutMs: TIMEOUT_MS })
             .catch((error) => {
                 stationList = null; // try again next time
                 throw error;
             });
     }
-    return stationList;
+    return until(signal, stationList);
 }
 
 /**

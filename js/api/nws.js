@@ -12,7 +12,7 @@
 // `npm start`) the direct failure is reported as it always was.
 
 import { API } from '../config.js';
-import { HttpError, fetchJson } from './http.js';
+import { HttpError, fetchJson, isAbort } from './http.js';
 
 const HEADERS = { Accept: 'application/geo+json' };
 
@@ -47,6 +47,8 @@ export async function nwsFetch(url, { signal, timeoutMs, transport } = {}) {
             route = 'proxy';
             return data;
         } catch (proxyError) {
+            // Cancelled, or out of time: that is what became of the request, whichever route it was on.
+            if (isAbort(proxyError) || proxyError?.name === 'TimeoutError') throw proxyError;
             if (fromProxy(proxyError)) {
                 route = 'proxy';
                 throw proxyError; // NWS's own answer, e.g. 404 for a spot it does not cover

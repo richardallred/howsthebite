@@ -14,7 +14,7 @@
 import { API, US_STATES } from '../config.js';
 import { describeSky } from '../core/sky.js';
 import { HOUR_MS, cToF, isNum, prettySiteName } from '../core/util.js';
-import { HttpError, buildUrl, fetchJson, isAbort } from './http.js';
+import { HttpError, buildUrl, fetchJson, isAbort, until } from './http.js';
 import { nwsFetch } from './nws.js';
 
 const PA_PER_INHG = 3386.389;
@@ -56,7 +56,7 @@ const pointRequests = new Map();
 
 function getPoint(lat, lon, { signal, transport } = {}) {
     const key = `${lat.toFixed(4)},${lon.toFixed(4)}`;
-    const lookup = () => nwsJson(`${API.NWS}/points/${key}`, { signal, transport })
+    const lookup = (options) => nwsJson(`${API.NWS}/points/${key}`, options)
         .then((data) => {
             const props = data?.properties;
             if (!props?.forecast || !props?.observationStations) throw new Error('NWS point lookup was missing data');
@@ -75,14 +75,16 @@ function getPoint(lat, lon, { signal, transport } = {}) {
         });
     // A transport means a server, where this module outlives the request: there one visitor's
     // lookup must not be handed to another, who would wait on a request that is not theirs.
-    if (transport) return lookup();
+    if (transport) return lookup({ signal, transport });
+    // A shared lookup is nobody's to cancel, so no caller's signal goes with the request: a
+    // caller that gives up stops waiting, and the answer still comes for the others and the next.
     if (!pointRequests.has(key)) {
-        pointRequests.set(key, lookup().catch((error) => {
+        pointRequests.set(key, lookup({}).catch((error) => {
             pointRequests.delete(key); // never cache a failure
             throw error;
         }));
     }
-    return pointRequests.get(key);
+    return until(signal, pointRequests.get(key));
 }
 
 const value = (quantity) => (isNum(quantity?.value) ? quantity.value : null);
