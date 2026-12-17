@@ -33,10 +33,13 @@ export const roundCoord = (value) => Math.round(value * 1000) / 1000;
 
 export function debounce(fn, wait) {
     let timer;
-    return (...args) => {
+    const soon = (...args) => {
         clearTimeout(timer);
         timer = setTimeout(() => fn(...args), wait);
     };
+    /** Call off the call that is waiting, if there is one. */
+    soon.cancel = () => clearTimeout(timer);
+    return soon;
 }
 
 /** "5 min ago", "3 hr ago", "2 days ago". */

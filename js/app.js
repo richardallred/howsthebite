@@ -2630,6 +2630,9 @@ function initSearch() {
 
     form.addEventListener('submit', async (event) => {
         event.preventDefault();
+        // Enter decides. The search the typing had waiting would otherwise start a moment
+        // later and cancel the one below, and on a slow connection nothing would be picked.
+        searchSoon.cancel();
         const query = input.value.trim();
         if (!query && activeIndex >= 0 && results[activeIndex]) { // a recent place, picked with the arrow keys
             choose(results[activeIndex]);
