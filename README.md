@@ -1074,7 +1074,7 @@ index.html              Page markup and the SVG icon sprite
 styles.css              All styles (CSS custom properties for the light/dark themes)
 sw.js                   Service worker: caches the app shell for offline use
 manifest.json           PWA manifest
-_headers                Security headers (Content-Security-Policy etc.) for Cloudflare Pages
+_headers                Security headers (Content-Security-Policy, Strict-Transport-Security etc.) for Cloudflare Pages
 wrangler.toml           Cloudflare Pages configuration
 js/
   app.js                Entry point: state, rendering, event wiring
