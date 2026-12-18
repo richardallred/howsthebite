@@ -3,9 +3,16 @@
 # when adding a data source. There are no inline scripts or style attributes.
 # static.cloudflareinsights.com (script) and cloudflareinsights.com (connect) are Cloudflare
 # Web Analytics, which Cloudflare adds to the page when it is switched on for the project.
+#
+# Strict-Transport-Security has a browser that has loaded the site over HTTPS keep to HTTPS for
+# the next year, without asking first over plain HTTP. Browsers ignore it on a page that came
+# over plain HTTP, so local previews are unaffected. It covers the address it is served from and
+# no other: add "; includeSubDomains" only once every subdomain of the site's domain serves
+# HTTPS, because one that does not would stop loading.
 
 /*
   Content-Security-Policy: default-src 'self'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; connect-src 'self' https://api.weather.gov https://photon.komoot.io https://api.waterdata.usgs.gov https://api.gbif.org https://api.tidesandcurrents.noaa.gov https://mapservices.weather.noaa.gov https://cloudflareinsights.com; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  Strict-Transport-Security: max-age=31536000
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: strict-origin-when-cross-origin

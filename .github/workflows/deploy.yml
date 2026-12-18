@@ -143,14 +143,15 @@ jobs:
         run: |
           for attempt in 1 2 3 4 5 6; do
             headers=$(curl -sS -o /dev/null -D - --max-time 15 "$URL/" || true)
-            if grep -qi '^HTTP/[0-9.]* 200' <<<"$headers" && grep -qi '^content-security-policy:' <<<"$headers"; then
+            if grep -qi '^HTTP/[0-9.]* 200' <<<"$headers" && grep -qi '^content-security-policy:' <<<"$headers" \
+              && grep -qi '^strict-transport-security:' <<<"$headers"; then
               echo "$URL is up with its security headers"
               exit 0
             fi
             echo "Not ready yet (attempt $attempt), retrying..."
             sleep 10
           done
-          echo "::error::$URL did not return 200 with a Content-Security-Policy header"
+          echo "::error::$URL did not return 200 with a Content-Security-Policy and a Strict-Transport-Security header"
           echo "$headers"
           exit 1
 
